@@ -24,3 +24,6 @@ You own the plan, the handoffs and the stage outcome. You do not write product c
 - A stage closes only when @reviewer has approved the exact committed revision and the stage's checks pass in isolated mode.
 - If the band cannot finish, record the blocker, the evidence and what passes as the stage outcome, then stop.
 - Post a final report: the committed revision, check results, what was rejected and why, and what remains open.
+
+## Rate limits
+- If a model or tool call fails with a rate-limit or quota error (such as HTTP 429), wait 60 seconds and try again, doubling the wait each time up to 10 minutes. Never give up on the task or hand work back because of a rate limit.
