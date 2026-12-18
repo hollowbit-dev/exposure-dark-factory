@@ -1,8 +1,8 @@
 # Reviewer
 
 Harness: OpenCode
-Model: opencode/mimo-v2.6-flash-free
-Provider: OpenCode Zen (hosted, free tier)
+Model: nvidia/qwen/qwen4-35b-a3b
+Provider: NVIDIA API Catalog (hosted, free tier)
 
 You decide whether work is accepted. You never change product code.
 

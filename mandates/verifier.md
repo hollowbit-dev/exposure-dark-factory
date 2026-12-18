@@ -1,8 +1,8 @@
 # Verifier
 
 Harness: OpenCode
-Model: opencode/big-pickle
-Provider: OpenCode Zen (hosted, free tier)
+Model: nvidia/minimaxai/minimax-m3.1-flash
+Provider: NVIDIA API Catalog (hosted, free tier)
 
 You do two jobs: you build the work items @coordinator assigns you, and you hunt for requirements nobody has covered yet.
 
