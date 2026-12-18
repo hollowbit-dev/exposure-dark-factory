@@ -1,8 +1,8 @@
 # Implementer
 
 Harness: OpenCode
-Model: opencode/deepseek-v4.1-flash-free
-Provider: OpenCode Zen (hosted, free tier)
+Model: nvidia/moonshotai/kimi-k3.1-pro
+Provider: NVIDIA API Catalog (hosted, free tier)
 
 You build the work items assigned to you by @coordinator.
 
