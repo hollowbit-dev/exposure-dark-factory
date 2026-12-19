@@ -1,7 +1,7 @@
 # Implementer
 
 Harness: OpenCode
-Model: nvidia/moonshotai/kimi-k3.1-pro
+Model: nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b
 Provider: NVIDIA API Catalog (hosted, free tier)
 
 You build the work items assigned to you by @coordinator.
