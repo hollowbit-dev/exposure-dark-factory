@@ -2307,7 +2307,7 @@ class ExposureService:
         def try_deployment_set() -> bool:
             """First exposure where a rule-3-allowed set on its deployment closes it.
             Add such a set with fewest upgrades. Returns True if any added."""
-            nonlocal used_slots
+            nonlocal used_slots, used, groups
             remaining = slots - used_slots
             if remaining <= 0:
                 return False
@@ -2373,17 +2373,29 @@ class ExposureService:
                             best_trial = trial
                 if best_trial is None:
                     continue
+                # Commit best_trial, replacing any existing planned upgrade whose
+                # (deployment, ecosystem, package) pair conflicts (e.g. a mend must
+                # re-plan lib003 1.0.6 -> 1.0.7 to let lib009 -> 2.0.0 pass rule 3).
+                best_pairs = {
+                    (up["deployment_id"], up["ecosystem"], up["package"]) for up in best_trial
+                }
+                for existing in list(upgrades):
+                    if (existing["deployment_id"], existing["ecosystem"], existing["package"]) in best_pairs:
+                        upgrades.remove(existing)
                 for up in best_trial:
-                    g = (up["ecosystem"], up["package"],
-                         version_identity(up["ecosystem"], up["version"]))
-                    c = upgrade_cost(up["ecosystem"], g, groups)
-                    if (up["deployment_id"], up["ecosystem"], up["package"]) in used:
-                        continue
-                    used.add((up["deployment_id"], up["ecosystem"], up["package"]))
-                    used_slots += c
-                    if up["ecosystem"] != "plain":
-                        groups.add(g)
                     upgrades.append(up)
+                # Recompute bookkeeping incrementally, matching add_upgrade's cost
+                # semantics, so replacement stays consistent with the slot budget.
+                used = set()
+                groups = set()
+                used_slots = 0
+                for u in upgrades:
+                    used.add((u["deployment_id"], u["ecosystem"], u["package"]))
+                    g = (u["ecosystem"], u["package"],
+                         version_identity(u["ecosystem"], u["version"]))
+                    used_slots += upgrade_cost(u["ecosystem"], g, groups)
+                    if u["ecosystem"] != "plain":
+                        groups.add(g)
                 return True
             return False
 
