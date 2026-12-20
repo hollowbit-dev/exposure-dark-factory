@@ -2397,8 +2397,6 @@ class ExposureService:
                                         rv = r["version"]
                                         if compare_versions(eco, base, rv) >= 0:
                                             continue
-                                        if (eco, pkg) in planned_pairs:
-                                            continue
                                         g = (eco, pkg, r["identity"])
                                         if g in trial_groups:
                                             continue
