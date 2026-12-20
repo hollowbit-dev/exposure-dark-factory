@@ -2306,8 +2306,16 @@ class ExposureService:
 
         def try_deployment_set() -> bool:
             """First exposure where a rule-3-allowed set on its deployment closes it.
-            Add such a set with fewest upgrades. Returns True if any added."""
-            nonlocal used_slots
+            Add such a set with fewest upgrades. Returns True if any added.
+
+            For each open exposure (by weight), tries each release that closes it,
+            then backtracks over mend upgrades (upgrade a required package into its
+            range, or upgrade the requiring package onward to a looser requirement)
+            until planned_here + chosen is rule-3-valid.  Keeps the fewest-upgrades
+            valid set within the remaining slot budget; each package at most once.
+            Mirrors the simulator's own rule-4 closing search.
+            """
+            nonlocal used_slots, used, groups
             remaining = slots - used_slots
             if remaining <= 0:
                 return False
@@ -2328,64 +2336,190 @@ class ExposureService:
                     if compare_versions(ecosystem, r["version"], current) > 0
                     and not in_ranges(ecosystem, r["version"], ranges)
                 ]
-                best_trial: list[dict[str, str]] | None = None
-                best_cost: int | None = None
-                # Upgrades already planned for this deployment (from earlier passes);
-                # rule 3 must be checked against the full planned state, not just the
-                # static deployment row plus this set's trial.
                 planned_here = [up for up in upgrades if up["deployment_id"] == deployment_id]
                 planned_pairs = {(up["ecosystem"], up["package"]) for up in planned_here}
                 planned_groups = {(up["ecosystem"], up["package"],
                                    version_identity(up["ecosystem"], up["version"]))
                                   for up in planned_here if up["ecosystem"] != "plain"}
+
+                def valid_set(chosen: dict[tuple[str, str], str]) -> bool:
+                    trial = list(planned_here) + [
+                        {"deployment_id": deployment_id, "ecosystem": eco, "package": pkg,
+                         "version": v} for (eco, pkg), v in chosen.items()]
+                    return self._rule3_allows(deployment_id, trial, deployments,
+                                              releases_by_key)
+
+                best_trial: list[dict[str, str]] | None = None
+                best_cost: int | None = None
                 for release in candidate_releases:
-                    trial = [{"deployment_id": deployment_id, "ecosystem": ecosystem,
-                              "package": package, "version": release["version"]}]
-                    # check_trial includes planned upgrades so _rule3_allows sees them.
-                    check_trial = list(planned_here) + list(trial)
-                    in_set_pairs = {pair} | planned_pairs
-                    trial_groups = set(planned_groups)
                     g0 = (ecosystem, package, release["identity"])
-                    cost = upgrade_cost(ecosystem, g0, groups | trial_groups)
-                    trial_groups.add(g0)
-                    solved = False
-                    for _ in range(remaining + 1):
-                        if self._rule3_allows(deployment_id, check_trial, deployments,
-                                              releases_by_key):
+                    cost0 = upgrade_cost(ecosystem, g0, groups | planned_groups)
+                    if cost0 > remaining:
+                        continue
+                    chosen: dict[tuple[str, str], str] = {(ecosystem, package): release["version"]}
+                    chosen_groups = set(planned_groups) | {g0}
+                    cost = cost0
+                    solved = valid_set(chosen)
+                    # Backtrack over mend upgrades, bounded by remaining slots.
+                    depth = 0
+                    while not solved and depth < remaining:
+                        depth += 1
+                        problem = _first_rule3_problem(deployment_id, chosen, planned_here,
+                                                       releases_by_key)
+                        if problem is None:
                             solved = True
                             break
-                        fix = repair_rule3(deployment_id, check_trial, in_set_pairs)
-                        if fix is None:
+                        holder, req_pkg, wanted = problem
+                        options: list[tuple[int, tuple[str, str], str]] = []
+                        # Mend A: upgrade the required package into `wanted`.
+                        for r in releases_by_package.get((req_pkg[0], req_pkg[1]), []):
+                            rv = r["version"]
+                            if (req_pkg[0], req_pkg[1]) in chosen or \
+                                    (req_pkg[0], req_pkg[1]) in planned_pairs:
+                                continue
+                            base = chosen.get(req_pkg)
+                            if base is None:
+                                base = current if req_pkg == (ecosystem, package) else None
+                            if base is not None and compare_versions(req_pkg[0], base, rv) >= 0:
+                                continue
+                            if not holds_range(req_pkg[0], rv, wanted):
+                                continue
+                            g = (req_pkg[0], req_pkg[1], r["identity"])
+                            if g in chosen_groups:
+                                continue
+                            c = upgrade_cost(req_pkg[0], g, groups | chosen_groups)
+                            if cost + c > remaining:
+                                continue
+                            options.append((c, g, rv))
+                        # Mend B: upgrade the holder package onward (looser requirement).
+                        h_eco, h_pkg = holder
+                        base_h = chosen.get((h_eco, h_pkg))
+                        if base_h is None:
+                            base_h = current if (h_eco, h_pkg) == (ecosystem, package) else None
+                        if base_h is not None:
+                            for r in releases_by_package.get((h_eco, h_pkg), []):
+                                rv = r["version"]
+                                if compare_versions(h_eco, base_h, rv) >= 0:
+                                    continue
+                                if (h_eco, h_pkg) in planned_pairs:
+                                    continue
+                                g = (h_eco, h_pkg, r["identity"])
+                                if g in chosen_groups:
+                                    continue
+                                c = upgrade_cost(h_eco, g, groups | chosen_groups)
+                                if cost + c > remaining:
+                                    continue
+                                options.append((c, g, rv))
+                        if not options:
                             break
-                        g = (fix["ecosystem"], fix["package"],
-                             version_identity(fix["ecosystem"], fix["version"]))
-                        c = upgrade_cost(fix["ecosystem"], g, groups | trial_groups)
-                        if cost + c > remaining:
-                            break
-                        trial_groups.add(g)
+                        options.sort(key=lambda o: o[0])
+                        c, g, rv = options[0]
+                        eco, pkg, _ = g
+                        chosen[(eco, pkg)] = rv
+                        chosen_groups.add(g)
                         cost += c
-                        trial.append(fix)
-                        check_trial.append(fix)
-                        in_set_pairs.add((fix["ecosystem"], fix["package"]))
+                        solved = valid_set(chosen)
                     if solved and cost <= remaining:
                         if best_cost is None or cost < best_cost:
                             best_cost = cost
-                            best_trial = trial
+                            best_trial = [
+                                {"deployment_id": deployment_id, "ecosystem": eco,
+                                 "package": pkg, "version": v}
+                                for (eco, pkg), v in chosen.items()]
                 if best_trial is None:
                     continue
+                # Commit best_trial, replacing any existing planned upgrade whose
+                # (deployment, ecosystem, package) pair conflicts.
+                best_pairs = {(u["deployment_id"], u["ecosystem"], u["package"])
+                              for u in best_trial}
+                for existing in list(upgrades):
+                    if (existing["deployment_id"], existing["ecosystem"],
+                            existing["package"]) in best_pairs:
+                        upgrades.remove(existing)
                 for up in best_trial:
-                    g = (up["ecosystem"], up["package"],
-                         version_identity(up["ecosystem"], up["version"]))
-                    c = upgrade_cost(up["ecosystem"], g, groups)
-                    if (up["deployment_id"], up["ecosystem"], up["package"]) in used:
-                        continue
-                    used.add((up["deployment_id"], up["ecosystem"], up["package"]))
-                    used_slots += c
-                    if up["ecosystem"] != "plain":
-                        groups.add(g)
                     upgrades.append(up)
+                # Recompute bookkeeping incrementally (matches add_upgrade cost semantics)
+                # so the slot budget stays consistent after replacement.
+                used.clear()
+                groups.clear()
+                used_slots = 0
+                for u in upgrades:
+                    used.add((u["deployment_id"], u["ecosystem"], u["package"]))
+                    g = (u["ecosystem"], u["package"],
+                         version_identity(u["ecosystem"], u["version"]))
+                    used_slots += upgrade_cost(u["ecosystem"], g, groups)
+                    if u["ecosystem"] != "plain":
+                        groups.add(g)
                 return True
             return False
+
+        def _first_rule3_problem(deployment_id: str,
+                                 chosen: dict[tuple[str, str], str],
+                                 planned_here: list[dict[str, str]],
+                                 releases_by_key: dict) -> tuple | None:
+            """First rule-3 violation of planned_here + chosen, else None.
+
+            Returns (holder_key, required_package, wanted_range) or None.
+            """
+            running: dict[tuple[str, str], str] = {}
+            for item in json.loads(deployments[deployment_id]["packages"]):
+                eco = item.get("ecosystem", "plain")
+                running[(eco, item["package"])] = item["version"]
+            for up in planned_here:
+                running[(up["ecosystem"], up["package"])] = up["version"]
+            for (eco, pkg), v in chosen.items():
+                running[(eco, pkg)] = v
+            upgraded = {(up["ecosystem"], up["package"]) for up in planned_here} | set(chosen)
+            # Requirement OF each upgraded package holds.
+            for (eco, pkg) in upgraded:
+                version = running[(eco, pkg)]
+                identity = version_identity(eco, pkg)
+                release = releases_by_key.get((eco, pkg, identity))
+                if release is None:
+                    continue
+                try:
+                    requires = json.loads(release["requires"])
+                except (KeyError, TypeError, json.JSONDecodeError):
+                    requires = []
+                for req in requires:
+                    req_key = (eco, req["package"])
+                    if req_key not in running:
+                        return ((eco, pkg), req["package"], req["range"])
+                    req_version = running[req_key]
+                    rng = req["range"]
+                    if not holds_range(eco, req_version, rng):
+                        return ((eco, pkg), req["package"], rng)
+            # Requirement ON each upgraded package holds (other running releases'
+            # requirements on it are met by its new version).
+            for (eco, pkg), version in running.items():
+                if (eco, pkg) in upgraded:
+                    continue
+                identity = version_identity(eco, pkg)
+                release = releases_by_key.get((eco, pkg, identity))
+                if release is None:
+                    continue
+                try:
+                    r_requires = json.loads(release["requires"])
+                except (KeyError, TypeError, json.JSONDecodeError):
+                    r_requires = []
+                for req in r_requires:
+                    req_key = (req.get("ecosystem", eco), req["package"])
+                    if req_key not in upgraded:
+                        continue
+                    wanted = req["range"]
+                    new_version = running[req_key]
+                    if not holds_range(eco, new_version, wanted):
+                        return ((eco, pkg), req["package"], wanted)
+            return None
+
+        def holds_range(ecosystem: str, version: str, rng: dict) -> bool:
+            introduced = rng.get("introduced")
+            fixed = rng.get("fixed")
+            if introduced is not None and compare_versions(ecosystem, version, introduced) < 0:
+                return False
+            if fixed is not None and compare_versions(ecosystem, version, fixed) >= 0:
+                return False
+            return True
 
         while True:
             added = try_single_upgrade_walk()
