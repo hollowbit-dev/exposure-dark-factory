@@ -2394,6 +2394,24 @@ class ExposureService:
             if not added:
                 break
 
+        # Safety net: guarantee every deployment's planned upgrades are rule-3-valid
+        # together.  Each addition checks rule 3 against the current plan, but a later
+        # addition to another exposure of the same deployment can break an earlier
+        # upgrade's requirement-ON relationship.  Drop upgrades (last added first) until
+        # each deployment's set is valid, so the service never returns a rule-3 plan.
+        changed = True
+        while changed:
+            changed = False
+            by_deployment: dict[str, list[dict[str, str]]] = {}
+            for up in upgrades:
+                by_deployment.setdefault(up["deployment_id"], []).append(up)
+            for deployment_id, dup in by_deployment.items():
+                if self._rule3_allows(deployment_id, dup, deployments, releases_by_key):
+                    continue
+                upgrades.remove(dup[-1])
+                changed = True
+                break
+
         self.db.execute("INSERT INTO plans(day,slots) VALUES (?,?)", (day, slots))
         for position, upgrade in enumerate(upgrades):
             self.db.execute(
