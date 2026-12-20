@@ -2330,20 +2330,31 @@ class ExposureService:
                 ]
                 best_trial: list[dict[str, str]] | None = None
                 best_cost: int | None = None
+                # Upgrades already planned for this deployment (from earlier passes);
+                # rule 3 must be checked against the full planned state, not just the
+                # static deployment row plus this set's trial.
+                planned_here = [up for up in upgrades if up["deployment_id"] == deployment_id]
+                planned_pairs = {(up["ecosystem"], up["package"]) for up in planned_here}
+                planned_groups = {(up["ecosystem"], up["package"],
+                                   version_identity(up["ecosystem"], up["version"]))
+                                  for up in planned_here if up["ecosystem"] != "plain"}
                 for release in candidate_releases:
                     trial = [{"deployment_id": deployment_id, "ecosystem": ecosystem,
                               "package": package, "version": release["version"]}]
-                    in_set_pairs = {pair}
-                    trial_groups = set()
+                    # check_trial includes planned upgrades so _rule3_allows sees them.
+                    check_trial = list(planned_here) + list(trial)
+                    in_set_pairs = {pair} | planned_pairs
+                    trial_groups = set(planned_groups)
                     g0 = (ecosystem, package, release["identity"])
                     cost = upgrade_cost(ecosystem, g0, groups | trial_groups)
                     trial_groups.add(g0)
                     solved = False
                     for _ in range(remaining + 1):
-                        if self._rule3_allows(deployment_id, trial, deployments, releases_by_key):
+                        if self._rule3_allows(deployment_id, check_trial, deployments,
+                                              releases_by_key):
                             solved = True
                             break
-                        fix = repair_rule3(deployment_id, trial, in_set_pairs)
+                        fix = repair_rule3(deployment_id, check_trial, in_set_pairs)
                         if fix is None:
                             break
                         g = (fix["ecosystem"], fix["package"],
@@ -2354,6 +2365,7 @@ class ExposureService:
                         trial_groups.add(g)
                         cost += c
                         trial.append(fix)
+                        check_trial.append(fix)
                         in_set_pairs.add((fix["ecosystem"], fix["package"]))
                     if solved and cost <= remaining:
                         if best_cost is None or cost < best_cost:
@@ -2365,6 +2377,8 @@ class ExposureService:
                     g = (up["ecosystem"], up["package"],
                          version_identity(up["ecosystem"], up["version"]))
                     c = upgrade_cost(up["ecosystem"], g, groups)
+                    if (up["deployment_id"], up["ecosystem"], up["package"]) in used:
+                        continue
                     used.add((up["deployment_id"], up["ecosystem"], up["package"]))
                     used_slots += c
                     if up["ecosystem"] != "plain":
