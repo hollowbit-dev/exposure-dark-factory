@@ -50,6 +50,10 @@ CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS import_floor (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS teams (
     team_id TEXT PRIMARY KEY
 );
@@ -468,8 +472,12 @@ class ExposureService:
         self.db.execute("PRAGMA busy_timeout=30000")
         self.db.executescript(SCHEMA)
         self.db.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('highest_day', '0')")
+        self.db.execute("INSERT OR IGNORE INTO import_floor(key, value) VALUES ('day', '0')")
         # Floor for as_of after a stage-2 import: as_of must be >= this value.
-        self.import_highest_day = 0
+        # Persisted in import_floor (kept out of the exported state so that
+        # export/import stays byte-identical) so it survives container restarts (F6).
+        row = self.db.execute("SELECT value FROM import_floor WHERE key='day'").fetchone()
+        self.import_highest_day = int(row["value"]) if row else 0
 
     def close(self) -> None:
         with self.lock:
@@ -672,6 +680,7 @@ class ExposureService:
                 [(row[3], row[0]) for row in callers],
             )
             self.db.execute("INSERT INTO meta(key,value) VALUES ('highest_day','0')")
+            self.db.execute("INSERT INTO import_floor(key,value) VALUES ('day','0')")
             self.commit()
         except Exception:
             self.rollback()
@@ -681,6 +690,7 @@ class ExposureService:
         for table in (
             "idempotency", "plan_upgrades", "plans", "exposures", "changes", "scans", "yanks",
             "advisories", "releases", "freezes", "deployments", "token_history", "callers", "teams", "meta",
+            "import_floor",
         ):
             self.db.execute(f"DELETE FROM {table}")
         self.db.execute("DELETE FROM sqlite_sequence")
@@ -797,10 +807,16 @@ class ExposureService:
                 raise ValidationError("invalid serialized state") from None
 
         meta = state["meta"]
-        require(len(meta) == 1 and set(meta[0]) == {"key", "value"}, "invalid metadata")
-        require(meta[0]["key"] == "highest_day", "invalid metadata")
-        require(isinstance(meta[0]["value"], str) and meta[0]["value"].isdigit(), "invalid highest day")
-        valid_day(int(meta[0]["value"]))
+        require(isinstance(meta, list) and 1 <= len(meta) <= 2, "invalid metadata")
+        keys = {row["key"] for row in meta}
+        require("highest_day" in keys, "invalid metadata")
+        require(keys <= {"highest_day", "import_highest_day"}, "invalid metadata")
+        for row in meta:
+            require(set(row) == {"key", "value"}, "invalid metadata")
+            require(isinstance(row["value"], str) and row["value"].isdigit(),
+                    "invalid metadata value")
+        highest = [row for row in meta if row["key"] == "highest_day"][0]
+        valid_day(int(highest["value"]))
 
         team_ids: set[str] = set()
         for row in state["teams"]:
@@ -1070,13 +1086,20 @@ class ExposureService:
                 placeholders = ",".join("?" for _ in columns)
                 sql = f"INSERT INTO {table}({','.join(columns)}) VALUES ({placeholders})"
                 self.db.executemany(sql, [[row[column] for column in columns] for row in rows])
+            # After a stage-2 import, as_of must be at least the document's highest day.
+            # Persist the floor in import_floor so it survives container restarts (F6).
+            # import_floor is kept out of the exported state so export/import stays
+            # byte-identical.
+            meta = {row["key"]: row["value"] for row in state["meta"]}
+            self.import_highest_day = int(meta.get("highest_day", "0"))
+            self.db.execute(
+                "INSERT OR REPLACE INTO import_floor(key, value) VALUES ('day', ?)",
+                (str(self.import_highest_day),),
+            )
             self.commit()
         except Exception:
             self.rollback()
             raise ValidationError("invalid export state")
-        # After a stage-2 import, as_of must be at least the document's highest day.
-        meta = {row["key"]: row["value"] for row in state["meta"]}
-        self.import_highest_day = int(meta.get("highest_day", "0"))
 
     # ---- Feed ---------------------------------------------------------------------
 
@@ -1268,7 +1291,7 @@ class ExposureService:
     @staticmethod
     def compute_via(deployment_packages: list[dict[str, str]],
                     releases_by_key: dict[tuple[str, str, str], sqlite3.Row],
-                    exposure_package: str) -> list[str]:
+                    exposure_package: str, exposure_ecosystem: str = "plain") -> list[str]:
         """Compute the `via` list for an exposure.
 
         `via` is the top-level packages (in package order, no repeats) from which
@@ -1300,13 +1323,8 @@ class ExposureService:
                 req_version = running.get(req_key)
                 if req_version is None:
                     continue  # required package not running on this deployment
-                rng = req["range"]
-                introduced = rng.get("introduced")
-                fixed = rng.get("fixed")
-                if introduced is not None and compare_versions(ecosystem, req_version, introduced) < 0:
-                    continue
-                if fixed is not None and compare_versions(ecosystem, req_version, fixed) >= 0:
-                    continue
+                # A requirement exists by the release listing the package (existence);
+                # whether it holds (range) is a separate concern and does not gate the edge.
                 graph[(ecosystem, package)].add(req_key)
                 required_by[req_key].add((ecosystem, package))
 
@@ -1328,7 +1346,7 @@ class ExposureService:
             found = False
             while stack:
                 current = stack.pop()
-                if current[1] == exposure_package:
+                if current == (exposure_ecosystem, exposure_package):
                     found = True
                     break
                 if current in visited:
@@ -1351,8 +1369,9 @@ class ExposureService:
         ).fetchone()
         if scan is not None:
             return json.loads(scan["packages"])
-        row = self.deployment_row(deployment_id)
-        return json.loads(row["packages"])
+        # No scan up to this day: the deployment reported nothing, so nothing is shown
+        # (do not leak the current package list).
+        return []
 
     def _deployment_state_at_day(self, deployment_id: str, day: int) -> dict[str, Any]:
         """Deployment criticality/windows as of end of given day."""
@@ -1398,7 +1417,8 @@ class ExposureService:
             "fix_by": row["fix_by"],
             "exploited": exploited_day is not None and exploited_day <= day,
             "overdue": day > row["fix_by"],
-            "via": self.compute_via(deployment_packages, releases_by_key, row["package"]),
+            "via": self.compute_via(deployment_packages, releases_by_key, row["package"],
+                                    row["ecosystem"]),
         }
 
     def list_exposures(self, caller: sqlite3.Row, query: dict[str, list[str]],
@@ -1569,7 +1589,7 @@ class ExposureService:
                 except (KeyError, TypeError, json.JSONDecodeError):
                     r_requires = []
                 for req in r_requires:
-                    if req["package"] != package:
+                    if req["package"] != package or r_ecosystem != ecosystem:
                         continue
                     rng = req["range"]
                     introduced = rng.get("introduced")
@@ -1700,10 +1720,108 @@ class ExposureService:
                     added_any = True
             return added_any
 
+        def req_satisfied(ecosystem: str, version: str, rng: dict) -> bool:
+            introduced = rng.get("introduced")
+            fixed = rng.get("fixed")
+            if introduced is not None and compare_versions(ecosystem, version, introduced) < 0:
+                return False
+            if fixed is not None and compare_versions(ecosystem, version, fixed) >= 0:
+                return False
+            return True
+
+        def release_req_on(release: sqlite3.Row, package: str,
+                           ecosystem: str) -> dict | None:
+            """Range this release requires on `package` (same ecosystem), or None."""
+            try:
+                requires = json.loads(release["requires"])
+            except (KeyError, TypeError, json.JSONDecodeError):
+                return None
+            for req in requires:
+                if req["package"] == package:
+                    return req["range"]
+            return None
+
+        def upgrade_package_to(deployment_id: str, ecosystem: str, package: str,
+                               current_version: str, ok_fn,
+                               in_set_pairs: set[tuple[str, str]]) -> dict | None:
+            """Oldest release above `current_version` that `ok_fn` accepts and that is not
+            already scheduled in this set or earlier in the plan."""
+            for release in releases_by_package.get((ecosystem, package), []):
+                if compare_versions(ecosystem, release["version"], current_version) <= 0:
+                    continue
+                if not ok_fn(release["version"], release):
+                    continue
+                pair = (deployment_id, ecosystem, package)
+                if pair in in_set_pairs or pair in used:
+                    continue
+                return {"deployment_id": deployment_id, "ecosystem": ecosystem,
+                        "package": package, "version": release["version"]}
+            return None
+
+        def repair_rule3(deployment_id: str, trial: list[dict[str, str]],
+                         in_set_pairs: set[tuple[str, str]]) -> dict | None:
+            """Find one upgrade resolving the first rule-3 violation of `trial` on the
+            deployment, or None if it cannot be repaired by upgrading a package."""
+            running = self._running_packages(deployment_id, trial, deployments)
+            upgraded = {(up["ecosystem"], up["package"]) for up in trial}
+            for (ecosystem, package) in sorted(upgraded):
+                version = running[(ecosystem, package)]
+                identity = version_identity(ecosystem, version)
+                release = releases_by_key.get((ecosystem, package, identity))
+                if release is None:
+                    continue
+                try:
+                    requires = json.loads(release["requires"])
+                except (KeyError, TypeError, json.JSONDecodeError):
+                    requires = []
+                # Requirement OF this upgraded package that does not hold: upgrade the
+                # required package to a version inside the requirement's range.
+                for req in requires:
+                    req_key = (ecosystem, req["package"])
+                    if req_key not in running:
+                        return None
+                    req_version = running[req_key]
+                    rng = req["range"]
+                    if not req_satisfied(ecosystem, req_version, rng):
+                        def ok(v: str, rel: sqlite3.Row, _rng=rng) -> bool:
+                            return req_satisfied(ecosystem, v, _rng)
+                        return upgrade_package_to(deployment_id, ecosystem, req["package"],
+                                                  req_version, ok, in_set_pairs)
+                # Requirement ON this upgraded package that does not hold: upgrade the
+                # requirer to a release whose requirement on the upgraded package is
+                # satisfied by its new version (or that no longer requires it).
+                for (r_ecosystem, r_package) in sorted(
+                        (k for k in running if k != (ecosystem, package))):
+                    r_version = running[(r_ecosystem, r_package)]
+                    r_identity = version_identity(r_ecosystem, r_version)
+                    r_release = releases_by_key.get((r_ecosystem, r_package, r_identity))
+                    if r_release is None:
+                        continue
+                    try:
+                        r_requires = json.loads(r_release["requires"])
+                    except (KeyError, TypeError, json.JSONDecodeError):
+                        r_requires = []
+                    for req in r_requires:
+                        if req["package"] != package or r_ecosystem != ecosystem:
+                            continue
+                        rng = req["range"]
+                        if not req_satisfied(ecosystem, version, rng):
+                            def ok(v: str, rel: sqlite3.Row, _rng=rng) -> bool:
+                                r = release_req_on(rel, package, ecosystem)
+                                if r is None:
+                                    return True
+                                return req_satisfied(ecosystem, version, r)
+                            return upgrade_package_to(deployment_id, r_ecosystem, r_package,
+                                                      r_version, ok, in_set_pairs)
+            return None
+
         def try_deployment_set() -> bool:
             """First exposure where a rule-3-allowed set on its deployment closes it.
             Add such a set with fewest upgrades. Returns True if any added."""
             nonlocal used_slots
+            remaining = slots - used_slots
+            if remaining <= 0:
+                return False
             for er in open_exposures_sorted():
                 deployment_id = er["deployment_id"]
                 deployment = deployments[deployment_id]
@@ -1722,25 +1840,49 @@ class ExposureService:
                     if compare_versions(ecosystem, r["version"], current) > 0
                     and not in_ranges(ecosystem, r["version"], ranges)
                 ]
-                # Fewest upgrades: try one upgrade first.
+                best_trial: list[dict[str, str]] | None = None
+                best_cost: int | None = None
                 for release in candidate_releases:
-                    trial = upgrades + [{"deployment_id": deployment_id, "ecosystem": ecosystem,
-                                         "package": package, "version": release["version"]}]
-                    if not self._rule3_allows(deployment_id, trial, deployments, releases_by_key):
-                        continue
-                    group = (ecosystem, package, release["identity"])
-                    cost = upgrade_cost(ecosystem, group, groups)
-                    if used_slots + cost > slots:
-                        continue
-                    used.add(pair)
-                    used_slots += cost
-                    if ecosystem != "plain":
-                        groups.add(group)
-                    upgrades.append({
-                        "deployment_id": deployment_id, "ecosystem": ecosystem,
-                        "package": package, "version": release["version"],
-                    })
-                    return True
+                    trial = [{"deployment_id": deployment_id, "ecosystem": ecosystem,
+                              "package": package, "version": release["version"]}]
+                    in_set_pairs = {pair}
+                    trial_groups = set()
+                    g0 = (ecosystem, package, release["identity"])
+                    cost = upgrade_cost(ecosystem, g0, groups | trial_groups)
+                    trial_groups.add(g0)
+                    solved = False
+                    for _ in range(remaining + 1):
+                        if self._rule3_allows(deployment_id, trial, deployments, releases_by_key):
+                            solved = True
+                            break
+                        fix = repair_rule3(deployment_id, trial, in_set_pairs)
+                        if fix is None:
+                            break
+                        g = (fix["ecosystem"], fix["package"],
+                             version_identity(fix["ecosystem"], fix["version"]))
+                        c = upgrade_cost(fix["ecosystem"], g, groups | trial_groups)
+                        if cost + c > remaining:
+                            break
+                        trial_groups.add(g)
+                        cost += c
+                        trial.append(fix)
+                        in_set_pairs.add((fix["ecosystem"], fix["package"]))
+                    if solved and cost <= remaining:
+                        if best_cost is None or cost < best_cost:
+                            best_cost = cost
+                            best_trial = trial
+                if best_trial is None:
+                    continue
+                for up in best_trial:
+                    g = (up["ecosystem"], up["package"],
+                         version_identity(up["ecosystem"], up["version"]))
+                    c = upgrade_cost(up["ecosystem"], g, groups)
+                    used.add((up["deployment_id"], up["ecosystem"], up["package"]))
+                    used_slots += c
+                    if up["ecosystem"] != "plain":
+                        groups.add(g)
+                    upgrades.append(up)
+                return True
             return False
 
         while True:
@@ -1922,8 +2064,6 @@ class ExposureHandler(BaseHTTPRequestHandler):
                         self.service.authorize(caller, "team", "ops")
                         query = parse_qs(parsed.query, keep_blank_values=True)
                         as_of_raw = query.get("as_of", [None])[0]
-                        if as_of_raw is not None:
-                            require(as_of_raw.isdigit(), "invalid as_of")
                         response = json_text(self.service.list_exposures(caller, query, as_of_raw))
                     else:
                         match = re.fullmatch(r"/deployments/([^/]+)", path)

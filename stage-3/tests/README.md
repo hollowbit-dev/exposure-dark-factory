@@ -161,11 +161,16 @@ continued quarter position.
 | `REQ08` | S3-requires | Requirement names a package of the same ecosystem |
 | `VIA01` | S3-via | `via` lists top-level requirer for a held requirement |
 | `VIA02` | S3-via | `via` follows a chain of requirements |
-| `VIA03` | S3-via | `via` excludes requirers whose requirement does not hold |
+| `VIA03` | S3-via | `via` uses existence-based `requires` for edges/top-level (range only affects hold) |
 | `VIA04` | S3-via | `via` is package-sorted with no repeats |
+| `VIA05` | S3-via | `via` is ecosystem-scoped: same-named package in another ecosystem does not appear |
 | `PL301` | S3-plan-rule-3 | Rule 3 allows an upgrade that keeps requirements holding |
 | `PL302` | S3-plan-rule-3 | Rule 3 blocks an upgrade that breaks a requirement |
 | `PL401` | S3-plan-rule-4 | Plan takes a rule-3-allowed set that closes an exposure |
+| `PL402` | S3-plan-rule-4 | Rule 4 takes a multi-package rule-3-allowed closing set (spec example, slots=3) |
+| `PL403` | S3-plan-rule-4 | Rule 4 with too few slots: empty plan, no padding (spec example, slots=2) |
+| `PL404` | S3-plan-rule-4 | Rule 4 with extra slots: still exactly the closing set (spec example, slots=5) |
+| `PL405` | S3-plan-rule-4 | Rule 3 is ecosystem-scoped: same-named package in another ecosystem does not block |
 | `POL01` | S3-starting-policy | Starting policy picks oldest rule-3-allowed closing version |
 | `POL02` | S3-starting-policy | Starting policy passes over an uncloseable exposure |
 | `ASF01` | S3-as-of | `as_of=0` shows the fleet at the end of day 0 |
@@ -175,8 +180,11 @@ continued quarter position.
 | `ASF05` | S3-as-of | `summary` day is `as_of` and counts are as of that day |
 | `ASF06` | S3-as-of | Deployment `last_scan_day` is the latest scan up to `as_of` |
 | `ASF07` | S3-as-of | `as_of` is validated after `limit` |
+| `ASF08` | S3-as-of | Deployment `as_of` with no scan up to that day: `packages: []`, `last_scan_day: null` |
+| `ASF09` | S3-as-of | `as_of` validated after `limit` and `after` (ordering) |
 | `IM301` | S3-import | Stage-2 export import replays prior responses exactly |
 | `IM302` | S3-import | `as_of` must be at least the highest imported day |
+| `IM303` | S3-import | Import `as_of` floor survives container restart (requires `--restart-cmd`) |
 
 ## Beyond the shipped Stage 2 smoke sample
 
@@ -219,6 +227,15 @@ The checker does not claim to prove non-HTTP behavior from API responses:
 - `as_of=0`/`as_of=1` may fail once mutations have advanced `highest_day`, because
   `import_highest_day` is elevated by mutation operations (see the Stage 3 verifier
   report for details);
+- Stage-2 import `as_of` floor persistence across container restart (F6): the floor
+  is an in-memory instance attribute (`import_highest_day`) that is never written to
+  the DB and not loaded at startup; lost on `docker kill` + restart. Proving this
+  requires `--restart-cmd` support in the checker, which `verify_stage3.py` does not
+  yet implement. Covered by the Reviewer's DR-4 probe instead.
+- Checker restart support: `verify_stage3.py` accepts `--restart-cmd` but no scenario
+  uses it; restart-aware checks (import floor persistence, SIGKILL durability of
+  stage-3 state) are owned by the Coordinator's isolated harness and the Reviewer's
+  DR probes.
 
 These remain visible as `UNCOVERED` or are owned by the Coordinator's isolated
 container harness and Reviewer's exact-revision review. In particular, the

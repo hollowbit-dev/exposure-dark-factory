@@ -33,7 +33,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STAGE2_TESTS = os.path.abspath(os.path.join(HERE, os.pardir, os.pardir, "stage-2", "tests"))
@@ -228,7 +230,7 @@ def scenario_via(c):
         c.expect(exposures[0]["via"] == ["root"],
                  "via should be [root] for chain root->mid->leaf, got %r" % (exposures[0],))
 
-    def requirement_out_of_range_no_edge():
+    def requirement_exists_creates_edge():
         c.reset()
         release(c, "wren", "libz", "1.0.0", 0)
         release(c, "wren", "api", "1.0.0", 0,
@@ -240,10 +242,11 @@ def scenario_via(c):
         c.status(r, 200, "GET /exposures out of range")
         exposures = r.json()["exposures"]
         c.expect(len(exposures) == 1, "exactly one exposure, got %d" % len(exposures))
-        # api's requirement on libz does not hold (1.0.0 not in [2.0.0,3.0.0)), so api
-        # creates no edge; libz is top-level and reaches itself.
-        c.expect(exposures[0]["via"] == ["libz"],
-                 "via should be [libz] when the requirement does not hold, got %r" % (exposures[0],))
+        # api's release LISTS libz -> api requires libz (existence; range is irrelevant
+        # to requires/top-level/via). Nothing requires api -> api is top-level; libz is
+        # required by api -> not top-level; api reaches libz -> via == ["api"].
+        c.expect(exposures[0]["via"] == ["api"],
+                 "via should be [api] when the requirement exists but does not hold, got %r" % (exposures[0],))
 
     def via_package_order_no_repeats():
         c.reset()
@@ -275,9 +278,36 @@ def scenario_via(c):
 
     c.check("VIA01", "via lists top-level requirer for a held requirement", "S3-via", self_top_level)
     c.check("VIA02", "via follows a chain of requirements", "S3-via", chain_via)
-    c.check("VIA03", "via excludes requirers whose requirement does not hold", "S3-via",
-            requirement_out_of_range_no_edge)
+    c.check("VIA03", "via uses existence-based requires for edges/top-level (range only affects hold)", "S3-via",
+            requirement_exists_creates_edge)
     c.check("VIA04", "via is package-sorted with no repeats", "S3-via", via_package_order_no_repeats)
+
+    def cross_ecosystem_via():
+        # wren libz + wren api (requires wren libz) + crane libz + crane worker
+        # (requires crane libz). Advisory on wren libz. crane worker can only reach
+        # crane libz; the wren exposure's via must list only wren top-levels.
+        c.reset()
+        release(c, "wren", "libz", "1.0.0", 0)
+        release(c, "wren", "api", "1.0.0", 0,
+                requires=[{"package": "libz", "range": {"introduced": "1.0.0", "fixed": "2.0.0"}}])
+        release(c, "crane", "libz", "1.0.0", 0)
+        release(c, "crane", "worker", "1.0.0", 0,
+                requires=[{"package": "libz", "range": {"introduced": "1.0.0", "fixed": "2.0.0"}}])
+        advisory(c, "A1", "wren", "libz", None, "2.0.0", day=0)
+        scan(c, "depA", [{"ecosystem": "wren", "package": "libz", "version": "1.0.0"},
+                         {"ecosystem": "wren", "package": "api", "version": "1.0.0"},
+                         {"ecosystem": "crane", "package": "libz", "version": "1.0.0"},
+                         {"ecosystem": "crane", "package": "worker", "version": "1.0.0"}], 1)
+        r = c.get("/exposures", core.TOK_OPS)
+        c.status(r, 200, "GET /exposures cross-ecosystem")
+        exposures = r.json()["exposures"]
+        wren_exp = [e for e in exposures if e.get("ecosystem") == "wren"]
+        c.expect(len(wren_exp) == 1, "exactly one wren exposure, got %d" % len(wren_exp))
+        c.expect(wren_exp[0]["via"] == ["api"],
+                 "wren via should be [api] only (crane worker must not appear), got %r" % (wren_exp[0].get("via"),))
+
+    c.check("VIA05", "via is ecosystem-scoped: same-named package in another ecosystem does not appear",
+            "S3-via", cross_ecosystem_via)
 
 
 # =====================================================================
@@ -348,6 +378,114 @@ def scenario_plan4(c):
 
     c.check("PL401", "rule 4: plan takes a rule-3-allowed set that closes an exposure",
             "S3-plan-rule-4", fewer_than_slots_only_when_no_set_closes)
+
+    def spec_example_multi_package_slots3():
+        # Spec example: d1 runs libz/api/worker 1.0.0 (wren); api 1.0.0 and worker
+        # 1.0.0 each require libz below 1.1.0; advisory covers libz below 1.1.0;
+        # released api 2.0.0 requires libz >= 1.1.0; worker 2.0.0 requires libz
+        # [1.1.0, 2.0.0); libz 1.1.0 and libz 2.0.0 released. With slots=3, the only
+        # rule-3-legal closing set is {api->2.0.0, worker->2.0.0, libz->1.1.0}.
+        c.reset()
+        release(c, "wren", "libz", "1.0.0", 0)
+        release(c, "wren", "api", "1.0.0", 0,
+                requires=[{"package": "libz", "range": {"introduced": None, "fixed": "1.1.0"}}])
+        release(c, "wren", "worker", "1.0.0", 0,
+                requires=[{"package": "libz", "range": {"introduced": None, "fixed": "1.1.0"}}])
+        release(c, "wren", "api", "2.0.0", 0,
+                requires=[{"package": "libz", "range": {"introduced": "1.1.0", "fixed": None}}])
+        release(c, "wren", "worker", "2.0.0", 0,
+                requires=[{"package": "libz", "range": {"introduced": "1.1.0", "fixed": "2.0.0"}}])
+        release(c, "wren", "libz", "1.1.0", 0)
+        release(c, "wren", "libz", "2.0.0", 0)
+        advisory(c, "A1", "wren", "libz", None, "1.1.0", day=0)
+        scan(c, "depA", [{"ecosystem": "wren", "package": "libz", "version": "1.0.0"},
+                         {"ecosystem": "wren", "package": "api", "version": "1.0.0"},
+                         {"ecosystem": "wren", "package": "worker", "version": "1.0.0"}], 1)
+        r = plan(c, 7, 3)
+        c.status(r, 201, "POST /plans slots=3")
+        ups = sorted((u["package"], u["version"]) for u in r.json()["plan"]["upgrades"])
+        c.expect(ups == [("api", "2.0.0"), ("libz", "1.1.0"), ("worker", "2.0.0")],
+                 "slots=3: exactly {api->2.0.0, worker->2.0.0, libz->1.1.0}, got %r" % (ups,))
+
+    def spec_example_multi_package_slots2():
+        # Same state as slots3; slots=2 cannot fit the 3-upgrade closing set -> empty
+        # plan, no non-closing padding.
+        c.reset()
+        release(c, "wren", "libz", "1.0.0", 0)
+        release(c, "wren", "api", "1.0.0", 0,
+                requires=[{"package": "libz", "range": {"introduced": None, "fixed": "1.1.0"}}])
+        release(c, "wren", "worker", "1.0.0", 0,
+                requires=[{"package": "libz", "range": {"introduced": None, "fixed": "1.1.0"}}])
+        release(c, "wren", "api", "2.0.0", 0,
+                requires=[{"package": "libz", "range": {"introduced": "1.1.0", "fixed": None}}])
+        release(c, "wren", "worker", "2.0.0", 0,
+                requires=[{"package": "libz", "range": {"introduced": "1.1.0", "fixed": "2.0.0"}}])
+        release(c, "wren", "libz", "1.1.0", 0)
+        release(c, "wren", "libz", "2.0.0", 0)
+        advisory(c, "A1", "wren", "libz", None, "1.1.0", day=0)
+        scan(c, "depA", [{"ecosystem": "wren", "package": "libz", "version": "1.0.0"},
+                         {"ecosystem": "wren", "package": "api", "version": "1.0.0"},
+                         {"ecosystem": "wren", "package": "worker", "version": "1.0.0"}], 1)
+        r = plan(c, 7, 2)
+        c.status(r, 201, "POST /plans slots=2")
+        ups = r.json()["plan"]["upgrades"]
+        c.expect(ups == [], "slots=2: no set fits -> empty plan, no padding, got %r" % (ups,))
+
+    def spec_example_multi_package_slots5():
+        # Same state; slots=5 still yields exactly the 3-upgrade closing set (only
+        # one rule-3-legal closing set exists; nothing else to add).
+        c.reset()
+        release(c, "wren", "libz", "1.0.0", 0)
+        release(c, "wren", "api", "1.0.0", 0,
+                requires=[{"package": "libz", "range": {"introduced": None, "fixed": "1.1.0"}}])
+        release(c, "wren", "worker", "1.0.0", 0,
+                requires=[{"package": "libz", "range": {"introduced": None, "fixed": "1.1.0"}}])
+        release(c, "wren", "api", "2.0.0", 0,
+                requires=[{"package": "libz", "range": {"introduced": "1.1.0", "fixed": None}}])
+        release(c, "wren", "worker", "2.0.0", 0,
+                requires=[{"package": "libz", "range": {"introduced": "1.1.0", "fixed": "2.0.0"}}])
+        release(c, "wren", "libz", "1.1.0", 0)
+        release(c, "wren", "libz", "2.0.0", 0)
+        advisory(c, "A1", "wren", "libz", None, "1.1.0", day=0)
+        scan(c, "depA", [{"ecosystem": "wren", "package": "libz", "version": "1.0.0"},
+                         {"ecosystem": "wren", "package": "api", "version": "1.0.0"},
+                         {"ecosystem": "wren", "package": "worker", "version": "1.0.0"}], 1)
+        r = plan(c, 7, 5)
+        c.status(r, 201, "POST /plans slots=5")
+        ups = sorted((u["package"], u["version"]) for u in r.json()["plan"]["upgrades"])
+        c.expect(ups == [("api", "2.0.0"), ("libz", "1.1.0"), ("worker", "2.0.0")],
+                 "slots=5: still exactly the 3-upgrade closing set, got %r" % (ups,))
+
+    def cross_ecosystem_rule3_does_not_block():
+        # d1 runs wren libz 1.0.0 (exposed) and crane libz 1.0.0 + crane api 1.0.0
+        # (requires crane libz [1.0.0, 2.0.0), holding). Advisory covers wren libz
+        # [1.0.0, 2.0.0); wren libz 2.5.0 released. The crane api's requirement is on
+        # crane libz, so it must not block the wren libz upgrade (bare-name matching
+        # would incorrectly block it). Rule 3 is checked per ecosystem-qualified key.
+        c.reset()
+        release(c, "wren", "libz", "1.0.0", 0)
+        release(c, "wren", "libz", "2.5.0", 0)
+        release(c, "crane", "libz", "1.0.0", 0)
+        release(c, "crane", "api", "1.0.0", 0,
+                requires=[{"package": "libz", "range": {"introduced": "1.0.0", "fixed": "2.0.0"}}])
+        advisory(c, "A1", "wren", "libz", "1.0.0", "2.0.0", day=0)
+        scan(c, "depA", [{"ecosystem": "wren", "package": "libz", "version": "1.0.0"},
+                         {"ecosystem": "crane", "package": "libz", "version": "1.0.0"},
+                         {"ecosystem": "crane", "package": "api", "version": "1.0.0"}], 1)
+        r = plan(c, 7, 3)
+        c.status(r, 201, "POST /plans cross-ecosystem")
+        ups = sorted((u["package"], u["version"]) for u in r.json()["plan"]["upgrades"])
+        c.expect(ups == [("libz", "2.5.0")],
+                 "cross-ecosystem: wren libz->2.5.0 taken, crane requirer must not block, got %r" % (ups,))
+
+    c.check("PL402", "rule 4 takes a multi-package rule-3-allowed closing set (spec example, slots=3)",
+            "S3-plan-rule-4", spec_example_multi_package_slots3)
+    c.check("PL403", "rule 4 with too few slots: empty plan, no padding (spec example, slots=2)",
+            "S3-plan-rule-4", spec_example_multi_package_slots2)
+    c.check("PL404", "rule 4 with extra slots: still exactly the closing set (spec example, slots=5)",
+            "S3-plan-rule-4", spec_example_multi_package_slots5)
+    c.check("PL405", "rule 3 is ecosystem-scoped: same-named package in another ecosystem does not block",
+            "S3-plan-rule-4", cross_ecosystem_rule3_does_not_block)
 
 
 # =====================================================================
@@ -458,11 +596,49 @@ def scenario_asof(c):
             deployment_as_of)
     c.check("ASF07", "as_of is validated after limit", "S3-as-of", as_of_checked_after_limit)
 
+    def deployment_as_of_without_scan():
+        # Scan only at day 8; query as_of=5 (no scan up to day 5). Spec: packages
+        # == [], last_scan_day == null — never leak current/future state.
+        c.reset()
+        release(c, "wren", "libz", "1.0.0", 0)
+        scan(c, "depA", [{"ecosystem": "wren", "package": "libz", "version": "1.0.0"}], 8)
+        advisory(c, "A1", "wren", "libz", None, "2.0.0", day=0)
+        r = c.get("/deployments/depA?as_of=5", core.TOK_OPS)
+        c.status(r, 200, "GET /deployments/depA?as_of=5 (no scan up to day 5)")
+        dep = r.json()["deployment"]
+        c.expect(dep["packages"] == [],
+                 "packages should be [] when no scan up to as_of, got %r" % (dep.get("packages"),))
+        c.expect(dep["last_scan_day"] is None,
+                 "last_scan_day should be null when no scan up to as_of, got %r" % (dep.get("last_scan_day"),))
+
+    def as_of_after_limit_and_after():
+        # Spec: as_of is checked AFTER limit and after. When both limit/after and
+        # as_of are invalid, the limit/after failure answers first.
+        c.reset()
+        release(c, "wren", "libz", "1.0.0", 0)
+        scan(c, "depA", [{"ecosystem": "wren", "package": "libz", "version": "1.0.0"}], 1)
+        advisory(c, "A1", "wren", "libz", None, "2.0.0", day=0)
+        r = c.get("/exposures?limit=abc&as_of=-1", core.TOK_OPS)
+        c.error(r, "validation_failed", "limit=abc + as_of=-1: limit checked first")
+        j = r.json()
+        c.expect(j["error"]["message"] == "invalid limit",
+                 "limit=abc+as_of=-1: expected 'invalid limit' first, got %r" % (j["error"].get("message"),))
+        r = c.get("/exposures?after=zz&as_of=-1", core.TOK_OPS)
+        c.error(r, "validation_failed", "after=zz + as_of=-1: after checked first")
+        j = r.json()
+        c.expect(j["error"]["message"] == "invalid after cursor",
+                 "after=zz+as_of=-1: expected 'invalid after cursor' first, got %r" % (j["error"].get("message"),))
+
+    c.check("ASF08", "deployment as_of with no scan up to that day: packages [], last_scan_day null",
+            "S3-as-of", deployment_as_of_without_scan)
+    c.check("ASF09", "as_of validated after limit and after (ordering)", "S3-as-of",
+            as_of_after_limit_and_after)
+
 
 # =====================================================================
 # IM3 - stage-2 export import
 # =====================================================================
-def scenario_import3(c):
+def scenario_import3(c, opts):
     if not c.want("IM3"):
         return
 
@@ -501,10 +677,49 @@ def scenario_import3(c):
         r = c.get("/summary?as_of=5", core.TOK_OPS)
         c.status(r, 200, "summary as_of at the imported highest day")
 
+    def import_floor_survives_restart():
+        # F6: after a stage-2 import sets the as_of floor, the floor must
+        # survive a container restart (it is a state property, not per-process).
+        exported = c.get("/_test/export", core.TOK_OPS)
+        c.status(exported, 200, "GET /_test/export")
+        doc = exported.json()
+        highest = int([m for m in doc["state"]["meta"] if m["key"] == "highest_day"][0]["value"])
+        c.post("/_test/import", core.TOK_FEED, doc, long=True)
+        # Floor enforced before restart.
+        r = c.get("/summary?as_of=%d" % (highest - 1), core.TOK_OPS)
+        c.error(r, "validation_failed", "as_of below floor before restart is 422")
+        if not opts.restart_cmd:
+            c.note("IM303", "import as_of floor survives restart", "S3-import,13",
+                   "No --restart-cmd supplied; run with a Docker restart command to prove it.")
+            return
+        run = subprocess.run(opts.restart_cmd, shell=True, capture_output=True, timeout=180)
+        c.expect(run.returncode == 0, "restart command failed: %r" % run.stderr[:300])
+        deadline = time.monotonic() + 60
+        ready = False
+        while time.monotonic() < deadline:
+            try:
+                if c.get("/health").status == 200:
+                    ready = True
+                    break
+            except Exception:
+                pass
+            time.sleep(0.2)
+        c.expect(ready, "service not healthy within 60s of restart")
+        # Floor still enforced after restart on all three as_of endpoints.
+        for path in ("/summary", "/exposures", "/deployments/depA"):
+            r = c.get("%s?as_of=%d" % (path, highest - 1), core.TOK_OPS)
+            c.error(r, "validation_failed",
+                    "as_of below floor after restart on %s is 422" % path)
+        r = c.get("/summary?as_of=%d" % highest, core.TOK_OPS)
+        c.status(r, 200, "as_of at floor after restart is 200")
+
     c.check("IM301", "stage-2 export import replays prior responses exactly", "S3-import",
             export_then_import)
     c.check("IM302", "as_of must be at least the highest imported day", "S3-import",
             as_of_after_import_must_be_at_least_highest_day)
+    if opts.restart_cmd:
+        c.check("IM303", "import as_of floor survives container restart", "S3-import,13",
+                import_floor_survives_restart)
 
 
 def run_stage3(c, opts):
@@ -515,7 +730,7 @@ def run_stage3(c, opts):
         ("PL3", scenario_plan3, ()),
         ("PL4", scenario_plan4, ()),
         ("POL", scenario_policy, ()),
-        ("IM3", scenario_import3, ()),
+        ("IM3", scenario_import3, (opts,)),
     ]
     for prefix, fn, args in scenarios:
         try:
