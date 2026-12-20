@@ -2059,6 +2059,19 @@ class ExposureService:
         deployments = {
             row["deployment_id"]: row for row in self.db.execute("SELECT * FROM deployments").fetchall()
         }
+        # Current (change-aware) criticality/windows per deployment at the plan day,
+        # since spec §8 changes can alter them after the deployment row was written.
+        # plan() must not read the stale deployments-table values for these.
+        deployment_state: dict[str, dict[str, Any]] = {
+            dep_id: self._deployment_state_at_day(dep_id, day) for dep_id in deployments
+        }
+        # All acceptances for the starting policy: an exposure accepted on the
+        # plan's day is left off the planner's list (stage 4, starting policy).
+        acceptances = self.db.execute("SELECT * FROM acceptances").fetchall()
+        acceptances_by_pair: dict[tuple[str, str], list[sqlite3.Row]] = {}
+        for arow in acceptances:
+            acceptances_by_pair.setdefault(
+                (arow["deployment_id"], arow["advisory_id"]), []).append(arow)
         frozen = {
             row["deployment_id"] for row in self.db.execute(
                 "SELECT DISTINCT deployment_id FROM freezes WHERE from_day<=? AND until_day>=?", (day, day)
@@ -2080,18 +2093,48 @@ class ExposureService:
                 lambda a, b: compare_versions(ecosystem, a["version"], b["version"])
             ))
 
-        def exposure_weight(exposure_row: sqlite3.Row) -> int:
-            advisory = advisories[exposure_row["advisory_id"]]
-            deployment = deployments[exposure_row["deployment_id"]]
+        def exposure_weight(exp: dict[str, Any]) -> int:
+            advisory = advisories[exp["advisory_id"]]
+            deployment = deployment_state[exp["deployment_id"]]
             exploited_factor = 10 if advisory["exploited_day"] is not None \
                 and advisory["exploited_day"] <= day else 1
-            overdue_factor = 5 if day > exposure_row["fix_by"] else 1
+            overdue_factor = 5 if day > exp["fix_by"] else 1
             return deployment["criticality"] * advisory["severity"] * exploited_factor * overdue_factor
 
-        def open_exposures_sorted() -> list[sqlite3.Row]:
-            rows = self.db.execute("SELECT * FROM exposures WHERE closed_day IS NULL").fetchall()
-            rows.sort(key=lambda r: (-exposure_weight(r), r["deployment_id"], r["advisory_id"]))
-            return rows
+        def accepted_on_plan_day(dep_id: str, adv_id: str) -> bool:
+            """True if an acceptance covers the plan day for this (deployment, advisory).
+
+            The starting policy leaves every open exposure accepted on the plan's
+            day off the planner's list.
+            """
+            for acc in acceptances_by_pair.get((dep_id, adv_id), []):
+                if acc["from_day"] <= day <= acc["until_day"]:
+                    return True
+            return False
+
+        def open_exposures_sorted() -> list[dict[str, Any]]:
+            """Moment-based open exposures at the plan day.
+
+            Computes each (deployment, advisory) exposure via stage-4 moment
+            semantics (latest scan <= day, latest amendment <= day,
+            publication/withdrawal bounds) instead of reading the static
+            exposures table.  This reflects amendments, late scans and
+            withdrawals that the static table misses.  Exposures accepted on
+            the plan's day are left off the list (starting policy).
+            """
+            computed: list[dict[str, Any]] = []
+            for drow in deployments.values():
+                dep_id = drow["deployment_id"]
+                for arow in advisories.values():
+                    adv_id = arow["advisory_id"]
+                    exp = self._exposure_at_day(dep_id, adv_id, day)
+                    if exp is None:
+                        continue
+                    if accepted_on_plan_day(dep_id, adv_id):
+                        continue
+                    computed.append(exp)
+            computed.sort(key=lambda e: (-exposure_weight(e), e["deployment_id"], e["advisory_id"]))
+            return computed
 
         def cheapest_rule3_allowed(deployment_id: str, ecosystem: str, package: str,
                                    current: str, ranges: list,
@@ -2148,8 +2191,7 @@ class ExposureService:
             added_any = False
             for er in open_exposures_sorted():
                 deployment_id = er["deployment_id"]
-                deployment = deployments[deployment_id]
-                if deployment_id in frozen or day % 7 not in json.loads(deployment["windows"]):
+                if deployment_id in frozen or day % 7 not in deployment_state[deployment_id]["windows"]:
                     continue
                 advisory = advisories[er["advisory_id"]]
                 ecosystem = advisory["ecosystem"]
@@ -2271,8 +2313,7 @@ class ExposureService:
                 return False
             for er in open_exposures_sorted():
                 deployment_id = er["deployment_id"]
-                deployment = deployments[deployment_id]
-                if deployment_id in frozen or day % 7 not in json.loads(deployment["windows"]):
+                if deployment_id in frozen or day % 7 not in deployment_state[deployment_id]["windows"]:
                     continue
                 advisory = advisories[er["advisory_id"]]
                 ecosystem = advisory["ecosystem"]
