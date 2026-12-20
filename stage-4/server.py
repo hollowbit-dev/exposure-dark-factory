@@ -2356,7 +2356,100 @@ class ExposureService:
                             break
                         fix = repair_rule3(deployment_id, check_trial, in_set_pairs)
                         if fix is None:
-                            break
+                            # Mend B: repair_rule3 can only upgrade the *required*
+                            # package into its range. If that fails, upgrade the
+                            # *holder* package onward to a release whose requirement
+                            # on the required package is satisfied (e.g. lib009 ->
+                            # 2.0.0 breaks lib003 1.0.6's lib009 < 1.3.1; mend lib003
+                            # -> 1.0.7 whose lib009 range is < 2.0.1).
+                            mend = None
+                            running = {}
+                            for item in json.loads(
+                                    deployments[deployment_id]["packages"]):
+                                running[(item.get("ecosystem", "plain"),
+                                         item["package"])] = item["version"]
+                            for up in check_trial:
+                                running[(up["ecosystem"], up["package"])] = up["version"]
+                            upgraded = {
+                                (up["ecosystem"], up["package"]) for up in check_trial
+                            }
+                            for (eco, pkg) in upgraded:
+                                version = running[(eco, pkg)]
+                                identity = version_identity(eco, version)
+                                rls = releases_by_key.get((eco, pkg, identity))
+                                if rls is None:
+                                    continue
+                                try:
+                                    requires = json.loads(rls["requires"])
+                                except (KeyError, TypeError, json.JSONDecodeError):
+                                    requires = []
+                                for req in requires:
+                                    req_key = (eco, req["package"])
+                                    if req_key not in running:
+                                        continue
+                                    if in_ranges(eco, running[req_key],
+                                                 [req["range"]]):
+                                        continue
+                                    # holder (eco,pkg) requires req_pkg which is
+                                    # violated. Upgrade holder onward.
+                                    base = version
+                                    for r in releases_by_package.get((eco, pkg), []):
+                                        rv = r["version"]
+                                        if compare_versions(eco, base, rv) >= 0:
+                                            continue
+                                        if (eco, pkg) in planned_pairs:
+                                            continue
+                                        g = (eco, pkg, r["identity"])
+                                        if g in trial_groups:
+                                            continue
+                                        c2 = upgrade_cost(eco, g,
+                                                          groups | trial_groups)
+                                        if cost + c2 > remaining:
+                                            continue
+                                        # holder's new release's req on req_pkg
+                                        # satisfied by running version?
+                                        req2 = None
+                                        try:
+                                            for r2 in json.loads(r["requires"]):
+                                                if r2["package"] == req["package"]:
+                                                    req2 = r2["range"]
+                                                    break
+                                        except (KeyError, TypeError,
+                                                json.JSONDecodeError):
+                                            req2 = None
+                                        if req2 is not None and \
+                                                not in_ranges(eco, running[req_key],
+                                                            [req2]):
+                                            continue
+                                        mend = {
+                                            "deployment_id": deployment_id,
+                                            "ecosystem": eco, "package": pkg,
+                                            "version": rv,
+                                        }
+                                        mc2 = c2
+                                        mg = g
+                                        break
+                                if mend is not None:
+                                    break
+                            if mend is None:
+                                break
+                            fix = mend
+                            g = mg
+                            c = mc2
+                            if (eco, pkg) in planned_pairs:
+                                # re-plan: remove the existing holder upgrade
+                                check_trial = [u for u in check_trial
+                                               if (u["ecosystem"], u["package"])
+                                               != (eco, pkg)]
+                                trial = [u for u in trial
+                                         if (u["ecosystem"], u["package"])
+                                         != (eco, pkg)]
+                            trial_groups.add(g)
+                            cost += c
+                            trial.append(fix)
+                            check_trial.append(fix)
+                            in_set_pairs.add((fix["ecosystem"], fix["package"]))
+                            continue
                         g = (fix["ecosystem"], fix["package"],
                              version_identity(fix["ecosystem"], fix["version"]))
                         c = upgrade_cost(fix["ecosystem"], g, groups | trial_groups)
