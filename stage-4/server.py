@@ -2343,47 +2343,68 @@ class ExposureService:
                               "package": package, "version": release["version"]}]
                     # check_trial includes planned upgrades so _rule3_allows sees them.
                     check_trial = list(planned_here) + list(trial)
-                    in_set_pairs = {pair} | planned_pairs
+                    # Allow mend upgrades to re-plan an already-planned package of this
+                    # deployment (e.g. lib003 1.0.6 -> 1.0.7 to let lib009 -> 2.0.0 pass
+                    # rule 3).  `used` is restored below and rebuilt at commit time.
+                    in_set_pairs = {pair}
+                    used_before = set(used)
+                    used.difference_update(planned_pairs)
                     trial_groups = set(planned_groups)
                     g0 = (ecosystem, package, release["identity"])
                     cost = upgrade_cost(ecosystem, g0, groups | trial_groups)
                     trial_groups.add(g0)
                     solved = False
-                    for _ in range(remaining + 1):
-                        if self._rule3_allows(deployment_id, check_trial, deployments,
-                                              releases_by_key):
-                            solved = True
-                            break
-                        fix = repair_rule3(deployment_id, check_trial, in_set_pairs)
-                        if fix is None:
-                            break
-                        g = (fix["ecosystem"], fix["package"],
-                             version_identity(fix["ecosystem"], fix["version"]))
-                        c = upgrade_cost(fix["ecosystem"], g, groups | trial_groups)
-                        if cost + c > remaining:
-                            break
-                        trial_groups.add(g)
-                        cost += c
-                        trial.append(fix)
-                        check_trial.append(fix)
-                        in_set_pairs.add((fix["ecosystem"], fix["package"]))
+                    try:
+                        for _ in range(remaining + 1):
+                            if self._rule3_allows(deployment_id, check_trial, deployments,
+                                                  releases_by_key):
+                                solved = True
+                                break
+                            fix = repair_rule3(deployment_id, check_trial, in_set_pairs)
+                            if fix is None:
+                                break
+                            g = (fix["ecosystem"], fix["package"],
+                                 version_identity(fix["ecosystem"], fix["version"]))
+                            c = upgrade_cost(fix["ecosystem"], g, groups | trial_groups)
+                            if cost + c > remaining:
+                                break
+                            trial_groups.add(g)
+                            cost += c
+                            trial.append(fix)
+                            check_trial.append(fix)
+                            in_set_pairs.add((fix["ecosystem"], fix["package"]))
+                    finally:
+                        used.clear()
+                        used.update(used_before)
                     if solved and cost <= remaining:
                         if best_cost is None or cost < best_cost:
                             best_cost = cost
                             best_trial = trial
                 if best_trial is None:
                     continue
+                # Commit best_trial, replacing any existing planned upgrade whose
+                # (deployment, ecosystem, package) pair conflicts (a mend re-planned
+                # lib003 1.0.6 -> 1.0.7).  Recompute bookkeeping incrementally so the
+                # slot budget stays consistent after replacement.
+                best_pairs = {
+                    (u["deployment_id"], u["ecosystem"], u["package"]) for u in best_trial
+                }
+                for existing in list(upgrades):
+                    if (existing["deployment_id"], existing["ecosystem"],
+                            existing["package"]) in best_pairs:
+                        upgrades.remove(existing)
                 for up in best_trial:
-                    g = (up["ecosystem"], up["package"],
-                         version_identity(up["ecosystem"], up["version"]))
-                    c = upgrade_cost(up["ecosystem"], g, groups)
-                    if (up["deployment_id"], up["ecosystem"], up["package"]) in used:
-                        continue
-                    used.add((up["deployment_id"], up["ecosystem"], up["package"]))
-                    used_slots += c
-                    if up["ecosystem"] != "plain":
-                        groups.add(g)
                     upgrades.append(up)
+                used.clear()
+                groups.clear()
+                used_slots = 0
+                for u in upgrades:
+                    used.add((u["deployment_id"], u["ecosystem"], u["package"]))
+                    g = (u["ecosystem"], u["package"],
+                         version_identity(u["ecosystem"], u["version"]))
+                    used_slots += upgrade_cost(u["ecosystem"], g, groups)
+                    if u["ecosystem"] != "plain":
+                        groups.add(g)
                 return True
             return False
 
