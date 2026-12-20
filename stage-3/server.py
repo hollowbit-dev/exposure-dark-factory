@@ -539,7 +539,7 @@ class ExposureService:
     def deployment_json(self, row: sqlite3.Row, as_of: int | None = None) -> dict[str, Any]:
         day = as_of if as_of is not None else self.highest_day()
         state = self._deployment_state_at_day(row["deployment_id"], day)
-        packages = self._packages_at_day(row["deployment_id"], day)
+        packages = self._packages_at_day(row["deployment_id"], day, historical=as_of is not None)
         last_scan_day = self._latest_scan_day(row["deployment_id"], day)
         for item in packages:
             item.setdefault("ecosystem", "plain")
@@ -1361,17 +1361,27 @@ class ExposureService:
 
     # ---- Historical state helpers for as_of --------------------------------------
 
-    def _packages_at_day(self, deployment_id: str, day: int) -> list[dict[str, str]]:
-        """Packages running on a deployment at end of given day, from latest scan <= day."""
+    def _packages_at_day(self, deployment_id: str, day: int,
+                         historical: bool = False) -> list[dict[str, str]]:
+        """Packages running on a deployment at end of given day, from latest scan <= day.
+
+        When `historical` is set (an explicit `as_of` query) and no scan exists up to
+        that day, the deployment reported nothing, so an empty list is returned (the
+        current package list must not be leaked into a historical view, F4).  For the
+        current state (`as_of` not given) the caller's current package list is the
+        fallback, matching pre-stage-3 behaviour.
+        """
         scan = self.db.execute(
             "SELECT packages FROM scans WHERE deployment_id=? AND day<=? ORDER BY day DESC LIMIT 1",
             (deployment_id, day),
         ).fetchone()
         if scan is not None:
             return json.loads(scan["packages"])
-        # No scan up to this day: the deployment reported nothing, so nothing is shown
-        # (do not leak the current package list).
-        return []
+        if historical:
+            # No scan up to this day: the deployment reported nothing historically.
+            return []
+        row = self.deployment_row(deployment_id)
+        return json.loads(row["packages"])
 
     def _deployment_state_at_day(self, deployment_id: str, day: int) -> dict[str, Any]:
         """Deployment criticality/windows as of end of given day."""
@@ -1497,7 +1507,7 @@ class ExposureService:
         for drow in self.db.execute("SELECT deployment_id, packages FROM deployments").fetchall():
             if as_of is not None:
                 deployment_packages_by_id[drow["deployment_id"]] = self._packages_at_day(
-                    drow["deployment_id"], as_of)
+                    drow["deployment_id"], as_of, historical=True)
             else:
                 deployment_packages_by_id[drow["deployment_id"]] = json.loads(drow["packages"])
         releases_by_key: dict[tuple[str, str, str], sqlite3.Row] = {}
