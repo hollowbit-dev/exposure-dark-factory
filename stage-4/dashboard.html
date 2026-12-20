@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Exposure — Operations dashboard</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --page: #f8fafc;
+      --surface: #ffffff;
+      --ink: #0f172a;
+      --muted: #475569;
+      --line: #e2e8f0;
+      --brand: #334155;
+      --accent: #0f766e;
+      --danger: #b91c1c;
+      --danger-bg: #fef2f2;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--page);
+      color: var(--ink);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      line-height: 1.5;
+    }
+    button, input, select { font: inherit; }
+    button, select { cursor: pointer; }
+    button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible {
+      outline: 3px solid #0f766e;
+      outline-offset: 3px;
+    }
+    [hidden] { display: none !important; }
+    .masthead { background: var(--brand); color: #ffffff; border-bottom: 4px solid #0f766e; }
+    .masthead-inner {
+      width: min(1400px, 100%); margin: 0 auto; padding: 24px 32px;
+      display: flex; align-items: end; justify-content: space-between; gap: 24px;
+    }
+    .wordmark {
+      margin: 0; font-family: "Avenir Next Condensed", "Arial Narrow", sans-serif;
+      font-size: clamp(28px, 4vw, 40px); line-height: 1; letter-spacing: .02em;
+    }
+    .eyebrow { margin: 0 0 6px; color: #e2e8f0; font-size: 12px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+    nav { display: flex; gap: 20px; font-size: 14px; }
+    nav a { color: #ffffff; text-decoration: none; border-bottom: 1px solid #94a3b8; padding-bottom: 3px; }
+    main { width: min(1400px, 100%); margin: 0 auto; padding: 40px 32px 64px; }
+    .access {
+      display: grid; grid-template-columns: minmax(220px, .8fr) minmax(300px, 1.4fr);
+      gap: 32px; align-items: end; padding: 0 0 32px; border-bottom: 1px solid var(--line);
+    }
+    h1, h2 { font-family: "Avenir Next Condensed", "Arial Narrow", sans-serif; letter-spacing: .01em; }
+    h1 { margin: 0 0 10px; font-size: clamp(26px, 3vw, 36px); line-height: 1.15; }
+    h2 { margin: 0; font-size: 22px; }
+    .intro { margin: 0; max-width: 65ch; color: var(--muted); }
+    .access-form { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; align-items: end; }
+    label { display: block; margin-bottom: 6px; font-size: 13px; font-weight: 700; }
+    input, select {
+      width: 100%; min-height: 44px; border: 1px solid #94a3b8; border-radius: 6px;
+      background: #ffffff; color: var(--ink); padding: 9px 12px;
+    }
+    button {
+      min-height: 44px; border: 1px solid var(--brand); border-radius: 6px; padding: 9px 16px;
+      background: var(--brand); color: #ffffff; font-weight: 700; transition: background-color 130ms, border-color 130ms;
+    }
+    button:hover:not(:disabled) { background: #1e293b; border-color: #1e293b; }
+    button.secondary { background: #ffffff; color: var(--brand); border-color: #94a3b8; }
+    button.secondary:hover:not(:disabled) { background: #f1f5f9; border-color: var(--brand); }
+    button:disabled { cursor: wait; opacity: .6; }
+    .messages { margin-top: 20px; }
+    .error { padding: 14px 16px; border-left: 4px solid var(--danger); background: var(--danger-bg); color: #7f1d1d; }
+    .status { margin: 0; color: var(--muted); font-size: 14px; }
+    .fleet { padding-top: 32px; }
+    .summary-grid {
+      margin: 0 0 40px; display: grid; grid-template-columns: 1.15fr repeat(4, 1fr);
+      background: var(--surface); border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
+    }
+    .summary-item { padding: 22px 24px; border-right: 1px solid var(--line); }
+    .summary-item:last-child { border-right: 0; }
+    .summary-item dt { color: var(--muted); font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
+    .summary-item dd { margin: 8px 0 0; font-size: clamp(25px, 3vw, 34px); font-weight: 750; font-variant-numeric: tabular-nums; }
+    .summary-item:first-child { background: #f1f5f9; }
+    .fleet-heading { display: flex; align-items: end; justify-content: space-between; gap: 24px; margin-bottom: 16px; }
+    .filter { width: min(260px, 100%); }
+    .table-shell { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+    .exposure-head, .exposure-row {
+      display: grid; grid-template-columns: minmax(180px, 1.5fr) minmax(130px, 1fr) 100px 110px;
+      gap: 16px; align-items: center; padding: 14px 20px;
+    }
+    .exposure-head { background: #f1f5f9; color: var(--muted); font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
+    .exposure-row { border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+    .exposure-row:first-child { border-top: 0; }
+    .package { font-weight: 700; overflow-wrap: anywhere; }
+    .version { overflow-wrap: anywhere; }
+    .state { font-weight: 700; }
+    .state[data-state="exploited"] { color: #b91c1c; }
+    .state[data-state="overdue"] { color: #92400e; }
+    .state[data-state="open"] { color: #166534; }
+    .empty { margin: 0; padding: 28px 20px; border-top: 1px solid var(--line); color: var(--muted); }
+    footer { border-top: 1px solid var(--line); background: #f1f5f9; }
+    .footer-inner { width: min(1400px, 100%); margin: 0 auto; padding: 20px 32px; color: var(--muted); font-size: 13px; }
+    @media (max-width: 900px) {
+      .access { grid-template-columns: 1fr; gap: 20px; }
+      .summary-grid { grid-template-columns: repeat(3, 1fr); }
+      .summary-item { border-bottom: 1px solid var(--line); }
+      .summary-item:nth-child(3) { border-right: 0; }
+      .summary-item:nth-child(n+4) { border-bottom: 0; }
+    }
+    @media (max-width: 640px) {
+      .masthead-inner, main, .footer-inner { padding-left: 18px; padding-right: 18px; }
+      .masthead-inner { align-items: start; flex-direction: column; }
+      main { padding-top: 28px; }
+      .access-form { grid-template-columns: 1fr 1fr; }
+      .token-field { grid-column: 1 / -1; }
+      .summary-grid { grid-template-columns: repeat(2, 1fr); }
+      .summary-item, .summary-item:nth-child(3), .summary-item:nth-child(n+4) { border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+      .summary-item:nth-child(even) { border-right: 0; }
+      .summary-item:last-child { border-bottom: 0; grid-column: 1 / -1; border-right: 0; }
+      .summary-item:nth-child(4) { border-bottom: 0; }
+      .fleet-heading { align-items: start; flex-direction: column; }
+      .filter { width: 100%; }
+      .exposure-head { display: none; }
+      .exposure-row { grid-template-columns: 1fr auto; gap: 8px 16px; padding: 16px; }
+      .package, .version { grid-column: 1 / -1; }
+      .version { color: var(--muted); }
+      .state { text-align: right; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; animation: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <header class="masthead">
+    <div class="masthead-inner">
+      <div>
+        <p class="eyebrow">Security operations</p>
+        <p class="wordmark">Exposure</p>
+      </div>
+      <nav aria-label="Dashboard sections">
+        <a href="#fleet">Fleet overview</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="access" aria-labelledby="page-title">
+      <div>
+        <h1 id="page-title">Fleet exposure console</h1>
+        <p class="intro">Read the current risk summary and the first 50 open exposures. Use an ecosystem filter to inspect one package family.</p>
+      </div>
+      <form class="access-form" id="dashboard-form">
+        <div class="token-field">
+          <label for="dashboard-token">Operations token</label>
+          <input id="dashboard-token" data-testid="dashboard-token" type="text" autocomplete="off" spellcheck="false">
+        </div>
+        <button id="dashboard-open" data-testid="dashboard-open" type="submit">Open fleet</button>
+        <button class="secondary" id="dashboard-refresh" data-testid="dashboard-refresh" type="button" disabled>Refresh</button>
+      </form>
+    </section>
+
+    <div class="messages">
+      <p id="dashboard-error" data-testid="dashboard-error" class="error" role="alert" hidden></p>
+      <p id="dashboard-status" class="status" role="status" aria-live="polite"></p>
+    </div>
+
+    <section class="fleet" id="fleet" aria-label="Fleet data" hidden>
+      <dl class="summary-grid" aria-label="Current risk summary">
+        <div class="summary-item"><dt>Highest accepted day</dt><dd data-testid="summary-day"></dd></div>
+        <div class="summary-item"><dt>Open exposures</dt><dd data-testid="summary-open-exposures"></dd></div>
+        <div class="summary-item"><dt>Overdue</dt><dd data-testid="summary-overdue"></dd></div>
+        <div class="summary-item"><dt>Exploited open</dt><dd data-testid="summary-exploited-open"></dd></div>
+        <div class="summary-item"><dt>Risk</dt><dd data-testid="summary-risk"></dd></div>
+      </dl>
+
+      <div class="fleet-heading">
+        <h2>Open exposures</h2>
+        <div class="filter">
+          <label for="exposures-ecosystem">Ecosystem</label>
+          <select id="exposures-ecosystem" data-testid="exposures-ecosystem">
+            <option value="">All ecosystems</option>
+            <option value="plain">plain</option>
+            <option value="wren">wren</option>
+            <option value="heron">heron</option>
+            <option value="crane">crane</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="table-shell" role="table" aria-label="Open exposures">
+        <div class="exposure-head" role="row">
+          <span role="columnheader">Ecosystem / package</span>
+          <span role="columnheader">Running version</span>
+          <span role="columnheader">Fix by</span>
+          <span role="columnheader">State</span>
+        </div>
+        <div id="exposures" data-testid="exposures" role="rowgroup"></div>
+        <p class="empty" id="exposures-empty" hidden>No open exposures match this filter.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer><div class="footer-inner">Same-origin operations console · No external assets</div></footer>
+
+  <script>
+    (() => {
+      "use strict";
+      const form = document.getElementById("dashboard-form");
+      const tokenInput = document.getElementById("dashboard-token");
+      const openButton = document.getElementById("dashboard-open");
+      const refreshButton = document.getElementById("dashboard-refresh");
+      const filter = document.getElementById("exposures-ecosystem");
+      const fleet = document.getElementById("fleet");
+      const errorBox = document.getElementById("dashboard-error");
+      const status = document.getElementById("dashboard-status");
+      const exposures = document.getElementById("exposures");
+      const empty = document.getElementById("exposures-empty");
+      const summaryFields = {
+        day: document.querySelector('[data-testid="summary-day"]'),
+        open_exposures: document.querySelector('[data-testid="summary-open-exposures"]'),
+        overdue: document.querySelector('[data-testid="summary-overdue"]'),
+        exploited_open: document.querySelector('[data-testid="summary-exploited-open"]'),
+        risk: document.querySelector('[data-testid="summary-risk"]')
+      };
+      let generation = 0;
+
+      async function readApi(path, token) {
+        const response = await fetch(path, { headers: { "Authorization": `Bearer ${token}` } });
+        if (!response.ok) {
+          let message = `service returned ${response.status}`;
+          try {
+            const body = await response.json();
+            if (body.error && body.error.message) message = body.error.message;
+          } catch (_ignored) { /* Keep the HTTP status message. */ }
+          throw new Error(message);
+        }
+        return response.json();
+      }
+
+      function cell(testId, className, text) {
+        const element = document.createElement("span");
+        element.dataset.testid = testId;
+        element.className = className;
+        element.textContent = text;
+        return element;
+      }
+
+      function renderExposures(rows) {
+        const rendered = rows.map((exposure) => {
+          const prefix = `exposure-${exposure.deployment_id}/${exposure.advisory_id}`;
+          const row = document.createElement("div");
+          row.dataset.testid = prefix;
+          row.className = "exposure-row";
+          row.setAttribute("role", "row");
+          const state = exposure.exploited ? "exploited" : (exposure.overdue ? "overdue" : "open");
+          const stateCell = cell(`${prefix}-state`, "state", state);
+          stateCell.dataset.state = state;
+          row.append(
+            cell(`${prefix}-package`, "package", `${exposure.ecosystem} ${exposure.package}`),
+            cell(`${prefix}-version`, "version", exposure.version),
+            cell(`${prefix}-due`, "due", String(exposure.fix_by)),
+            stateCell
+          );
+          return row;
+        });
+        exposures.replaceChildren(...rendered);
+        empty.hidden = rows.length !== 0;
+      }
+
+      async function loadFleet() {
+        const currentGeneration = ++generation;
+        const token = tokenInput.value;
+        const selected = filter.value;
+        openButton.disabled = true;
+        refreshButton.disabled = true;
+        errorBox.hidden = true;
+        status.textContent = "Reading fleet…";
+        const query = new URLSearchParams({ limit: "50" });
+        if (selected) query.set("ecosystem", selected);
+        try {
+          const [summary, page] = await Promise.all([
+            readApi("/summary", token),
+            readApi(`/exposures?${query.toString()}`, token)
+          ]);
+          if (currentGeneration !== generation) return;
+          for (const [name, element] of Object.entries(summaryFields)) {
+            element.textContent = String(summary[name]);
+          }
+          renderExposures(page.exposures);
+          fleet.hidden = false;
+          errorBox.hidden = true;
+          status.textContent = `Fleet current as of day ${summary.day}.`;
+        } catch (error) {
+          if (currentGeneration !== generation) return;
+          fleet.hidden = true;
+          exposures.replaceChildren();
+          errorBox.textContent = `Unable to read fleet: ${error.message}`;
+          errorBox.hidden = false;
+          status.textContent = "";
+        } finally {
+          if (currentGeneration === generation) {
+            openButton.disabled = false;
+            refreshButton.disabled = fleet.hidden;
+          }
+        }
+      }
+
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        loadFleet();
+      });
+      refreshButton.addEventListener("click", loadFleet);
+      filter.addEventListener("change", () => {
+        if (!fleet.hidden) loadFleet();
+      });
+    })();
+  </script>
+</body>
+</html>
