@@ -1257,7 +1257,7 @@ class ExposureService:
             "INSERT INTO scans(deployment_id,day,packages) VALUES (?,?,?)",
             (deployment_id, day, packages_text),
         )
-        return 200, {"deployment": self.deployment_json(self.deployment_row(deployment_id))}
+        return 200, {"deployment": self.deployment_json(self.deployment_row(deployment_id), day)}
 
     def change(self, deployment_id: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         self.deployment_row(deployment_id)
