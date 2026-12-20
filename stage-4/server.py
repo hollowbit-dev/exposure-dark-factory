@@ -2403,8 +2403,8 @@ class ExposureService:
                                             rv = r["version"]
                                             if compare_versions(eco, base, rv) >= 0:
                                                 continue
-                                            if (eco, pkg) in planned_pairs:
-                                                continue
+                                            # planned_pairs holders are exactly the
+                                            # ones Mend B re-plans (lib003 1.0.6 -> 1.0.7).
                                             g = (eco, pkg, r["identity"])
                                             if g in trial_groups:
                                                 continue
