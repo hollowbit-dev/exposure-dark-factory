@@ -2052,6 +2052,9 @@ class ExposureService:
         slots = body["slots"]
         if self.db.execute("SELECT 1 FROM plans WHERE day=?", (day,)).fetchone():
             raise APIError(409, "already_planned", "a plan already exists for this day")
+        return self._plan_impl(body, day, slots)
+
+    def _plan_impl(self, body: dict[str, Any], day: int, slots: int) -> tuple[int, dict[str, Any]]:
 
         advisories = {
             row["advisory_id"]: row for row in self.db.execute("SELECT * FROM advisories").fetchall()
@@ -2275,7 +2278,7 @@ class ExposureService:
                             # range is satisfied by lib009→2.0.0
                             for r in json.loads(rel["requires"]):
                                 if r["package"] == _pkg:
-                                    return req_satisfied(ecosystem, running[_pkg],
+                                    return req_satisfied(ecosystem, running[req_key],
                                                          r["range"])
                             return True
                         result = upgrade_package_to(deployment_id, ecosystem,
@@ -2301,7 +2304,7 @@ class ExposureService:
                         if req["package"] != package or r_ecosystem != ecosystem:
                             continue
                         rng = req["range"]
-                        if not req_satisfied(ecosystem, running[req["package"]], rng):
+                        if not req_satisfied(ecosystem, version, rng):
                             def ok(v: str, rel: sqlite3.Row, _rng=rng) -> bool:
                                 r = release_req_on(rel, package, ecosystem)
                                 if r is None:
