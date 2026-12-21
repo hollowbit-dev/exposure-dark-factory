@@ -2015,7 +2015,12 @@ class ExposureService:
                       deployments: dict, releases_by_key: dict) -> bool:
         """Check rule 3: after upgrades together, every requirement of/on an upgraded
         package holds on this deployment."""
+        import sys as _sys
+        if deployment_id == "d020":
+            print(f"DBG_RA: dep={deployment_id} upgrades={upgrades}", file=_sys.stderr, flush=True)
         running = self._running_packages(deployment_id, upgrades, deployments)
+        if deployment_id == "d020":
+            print(f"DBG_RA_RUNNING: dep={deployment_id} running={running}", file=_sys.stderr, flush=True)
         upgraded = {(up["ecosystem"], up["package"]) for up in upgrades}
         for (ecosystem, package) in upgraded:
             version = running[(ecosystem, package)]
@@ -2059,9 +2064,15 @@ class ExposureService:
                     introduced = rng.get("introduced")
                     fixed = rng.get("fixed")
                     if introduced is not None and compare_versions(ecosystem, version, introduced) < 0:
+                        if deployment_id == "d020":
+                            print(f"DBG_RA_FAIL_INTRODUCED: dep={deployment_id} pkg={package} ver={version} req_introduced={introduced}", file=_sys.stderr, flush=True)
                         return False
                     if fixed is not None and compare_versions(ecosystem, version, fixed) >= 0:
+                        if deployment_id == "d020":
+                            print(f"DBG_RA_FAIL_FIXED: dep={deployment_id} pkg={package} ver={version} req_fixed={fixed}", file=_sys.stderr, flush=True)
                         return False
+        if deployment_id == "d020":
+            print(f"DBG_RA_PASS: dep={deployment_id} upgrades={upgrades}", file=_sys.stderr, flush=True)
         return True
 
     def plan(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -2222,11 +2233,13 @@ class ExposureService:
                 current = er["version"]
                 ranges = json.loads(advisory["ranges"])
                 release = cheapest_rule3_allowed(deployment_id, ecosystem, package, current,
-                                                 ranges, upgrades)
+                                               ranges, upgrades)
                 if release is None:
                     continue
                 if add_upgrade(deployment_id, ecosystem, package, release):
                     added_any = True
+                    return True  # Let try_deployment_set get a chance to run
+            return added_any
             return added_any
 
         def req_satisfied(ecosystem: str, version: str, rng: dict) -> bool:
