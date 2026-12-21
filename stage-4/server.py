@@ -2237,10 +2237,9 @@ class ExposureService:
                 running_version = running_pkgs.get((ecosystem, package))
                 # Take the maximum of all available version sources so we never
                 # propose a downgrade relative to what the deployment actually runs.
-                candidate_versions = [er["version"]]
-                if running_version is not None:
-                    candidate_versions.append(running_version)
-                current = max(candidate_versions, key=lambda v: compare_versions(ecosystem, v, "0.0.0"))
+                if running_version is not None and \
+                        compare_versions(ecosystem, running_version, current) > 0:
+                    current = running_version
                 ranges = json.loads(advisory["ranges"])
                 release = cheapest_rule3_allowed(deployment_id, ecosystem, package, current,
                                                  ranges, upgrades)
