@@ -1572,10 +1572,13 @@ class ExposureService:
             release = releases_by_key.get((ecosystem, package, identity))
             if release is None:
                 continue
-            try:
-                requires = json.loads(release["requires"])
-            except (KeyError, TypeError, json.JSONDecodeError):
-                requires = []
+            requires = self.requires_cache.get((ecosystem, package, identity))
+            if requires is None:
+                try:
+                    requires = json.loads(release["requires"])
+                except (KeyError, TypeError, json.JSONDecodeError):
+                    requires = []
+                self.requires_cache[(ecosystem, package, identity)] = requires
             for req in requires:
                 req_package = req["package"]
                 req_key = (ecosystem, req_package)  # same ecosystem
@@ -2008,15 +2011,15 @@ class ExposureService:
         Only upgrades for deployment_id are applied; upgrades for other
         deployments must not affect this deployment's package set.
         """
-        base_running = self._base_running_packages.get(deployment_id)
-        if base_running is None:
-            base = json.loads(deployments[deployment_id]["packages"])
-            base_running = {}
-            for item in base:
-                ecosystem = item.get("ecosystem", "plain")
-                base_running[(ecosystem, item["package"])] = item["version"]
-            self._base_running_packages[deployment_id] = base_running
-        running = dict(base_running)
+        row = self.db.execute(
+            "SELECT packages FROM deployments WHERE deployment_id=?",
+            (deployment_id,)
+        ).fetchone()
+        base = json.loads(row["packages"]) if row else {}
+        running: dict[tuple[str, str], str] = {}
+        for item in base:
+            ecosystem = item.get("ecosystem", "plain")
+            running[(ecosystem, item["package"])] = item["version"]
         for up in upgrades:
             if up["deployment_id"] == deployment_id:
                 running[(up["ecosystem"], up["package"])] = up["version"]
@@ -2034,10 +2037,13 @@ class ExposureService:
             release = releases_by_key.get((ecosystem, package, identity))
             if release is None:
                 continue
-            try:
-                requires = json.loads(release["requires"])
-            except (KeyError, TypeError, json.JSONDecodeError):
-                requires = []
+            requires = self.requires_cache.get((ecosystem, package, identity))
+            if requires is None:
+                try:
+                    requires = json.loads(release["requires"])
+                except (KeyError, TypeError, json.JSONDecodeError):
+                    requires = []
+                self.requires_cache[(ecosystem, package, identity)] = requires
             # Every requirement OF this upgraded package holds.
             for req in requires:
                 req_key = (ecosystem, req["package"])  # same ecosystem
@@ -2090,6 +2096,8 @@ class ExposureService:
         deployments = {
             row["deployment_id"]: row for row in self.db.execute("SELECT * FROM deployments").fetchall()
         }
+        # Cache for release requires parsing to avoid repeated JSON decoding
+        self.requires_cache: dict[tuple[str, str, str], list[dict]] = {}
         # Current (change-aware) criticality/windows per deployment at the plan day,
         # since spec §8 changes can alter them after the deployment row was written.
         # plan() must not read the stale deployments-table values for these.
@@ -2265,7 +2273,7 @@ class ExposureService:
                     continue
                 if add_upgrade(deployment_id, ecosystem, package, release):
                     added_any = True
-                    return True  # Let try_deployment_set get a chance to run
+                    return False  # Let try_deployment_set get a chance to run
                 return False  # Let try_deployment_set get a chance to run
 
         def req_satisfied(ecosystem: str, version: str, rng: dict) -> bool:
