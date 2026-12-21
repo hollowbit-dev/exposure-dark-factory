@@ -2241,8 +2241,6 @@ class ExposureService:
                 if not ok_fn(release["version"], release):
                     continue
                 pair = (deployment_id, ecosystem, package)
-                if pair in in_set_pairs or pair in used:
-                    continue
                 return {"deployment_id": deployment_id, "ecosystem": ecosystem,
                         "package": package, "version": release["version"]}
             return None
@@ -2454,6 +2452,16 @@ class ExposureService:
                         c = upgrade_cost(fix["ecosystem"], g, groups | trial_groups)
                         if cost + c > remaining:
                             break
+                        # Re-plan: if this package is already planned (e.g. lib003→1.0.6
+                        # was planned by try_single_upgrade_walk and we're now
+                        # re-planning it as lib003→1.0.7 via Mend B), remove the old
+                        # entry from trial/check_trial so we don't end up with two
+                        # entries for the same package.
+                        fix_pair = (fix["ecosystem"], fix["package"])
+                        trial = [u for u in trial
+                                 if (u["ecosystem"], u["package"]) != fix_pair]
+                        check_trial = [u for u in check_trial
+                                       if (u["ecosystem"], u["package"]) != fix_pair]
                         trial_groups.add(g)
                         cost += c
                         trial.append(fix)
