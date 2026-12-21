@@ -2295,7 +2295,7 @@ class ExposureService:
                         if req["package"] != package or r_ecosystem != ecosystem:
                             continue
                         rng = req["range"]
-                        if not req_satisfied(ecosystem, version, rng):
+                        if not req_satisfied(ecosystem, running[req["package"]], rng):
                             def ok(v: str, rel: sqlite3.Row, _rng=rng) -> bool:
                                 r = release_req_on(rel, package, ecosystem)
                                 if r is None:
