@@ -2279,7 +2279,7 @@ class ExposureService:
                                                          r["range"])
                             return True
                         result = upgrade_package_to(deployment_id, ecosystem,
-                                                    pkg_k, version,
+                                                    pkg, version,
                                                     ok, in_set_pairs)
                         if result is not None:
                             return result
@@ -2442,15 +2442,19 @@ class ExposureService:
                             g = mg
                             c = mc2
                             fix_pair = (fix["ecosystem"], fix["package"])
-                            if fix_pair in planned_pairs:
-                                # re-plan: remove the existing holder upgrade
-                                check_trial = [u for u in check_trial
-                                               if (u["ecosystem"], u["package"])
-                                               != fix_pair]
-                                trial = [u for u in trial
-                                         if (u["ecosystem"], u["package"])
-                                         != fix_pair]
-                                used.discard((deployment_id, fix_pair[0], fix_pair[1]))
+                            # Re-plan: remove the existing holder upgrade if
+                            # already in trial (e.g. lib003→1.0.6 from the
+                            # closing release or try_single_upgrade_walk).
+                            check_trial = [u for u in check_trial
+                                           if (u["ecosystem"], u["package"])
+                                           != fix_pair]
+                            trial = [u for u in trial
+                                     if (u["ecosystem"], u["package"])
+                                     != fix_pair]
+                            upgrades[:] = [u for u in upgrades
+                                           if (u["deployment_id"], u["ecosystem"], u["package"])
+                                           != fix_pair]
+                            used.discard((deployment_id, fix_pair[0], fix_pair[1]))
                             trial_groups.add(g)
                             cost += c
                             trial.append(fix)
@@ -2472,6 +2476,10 @@ class ExposureService:
                                  if (u["ecosystem"], u["package"]) != fix_pair]
                         check_trial = [u for u in check_trial
                                        if (u["ecosystem"], u["package"]) != fix_pair]
+                        used.discard((deployment_id, fix_pair[0], fix_pair[1]))
+                        upgrades[:] = [u for u in upgrades
+                                       if (u["deployment_id"], u["ecosystem"], u["package"])
+                                       != fix_pair]
                         trial_groups.add(g)
                         cost += c
                         trial.append(fix)
