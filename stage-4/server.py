@@ -2305,6 +2305,9 @@ class ExposureService:
                             continue
                         rng = req["range"]
                         if not req_satisfied(ecosystem, version, rng):
+                            # Mend B: discard holder pair so upgrade_package_to
+                            # can re-plan it onward (e.g. lib003→1.0.7).
+                            used.discard((deployment_id, r_ecosystem, r_package))
                             def ok(v: str, rel: sqlite3.Row, _rng=rng) -> bool:
                                 r = release_req_on(rel, package, ecosystem)
                                 if r is None:
