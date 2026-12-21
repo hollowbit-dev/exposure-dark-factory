@@ -2270,8 +2270,14 @@ class ExposureService:
                     req_version = running[req_key]
                     rng = req["range"]
                     if not req_satisfied(ecosystem, req_version, rng):
-                        def ok(v: str, rel: sqlite3.Row, _rng=rng) -> bool:
-                            return req_satisfied(ecosystem, v, _rng)
+                        def ok(v: str, rel: sqlite3.Row, _pkg=req["package"]) -> bool:
+                            # rel is lib003→v release; check if lib003→v's lib009
+                            # range is satisfied by lib009→2.0.0
+                            for r in json.loads(rel["requires"]):
+                                if r["package"] == _pkg:
+                                    return req_satisfied(ecosystem, running[_pkg],
+                                                         r["range"])
+                            return True
                         result = upgrade_package_to(deployment_id, ecosystem,
                                                     pkg_k, version,
                                                     ok, in_set_pairs)
