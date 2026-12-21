@@ -2273,7 +2273,7 @@ class ExposureService:
                         def ok(v: str, rel: sqlite3.Row, _rng=rng) -> bool:
                             return req_satisfied(ecosystem, v, _rng)
                         result = upgrade_package_to(deployment_id, ecosystem,
-                                                    req["package"], req_version,
+                                                    pkg_k, version,
                                                     ok, in_set_pairs)
                         if result is not None:
                             return result
