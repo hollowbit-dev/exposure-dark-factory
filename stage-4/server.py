@@ -2542,8 +2542,10 @@ class ExposureService:
             return False
 
         while True:
-            added = try_single_upgrade_walk()
-            if not added:
+            added2 = try_deployment_set()
+            added1 = try_single_upgrade_walk()
+            if not added1 and not added2:
+                break
                 added = try_deployment_set()
             if not added:
                 break
