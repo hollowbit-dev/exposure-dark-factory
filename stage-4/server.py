@@ -507,6 +507,9 @@ class ExposureService:
                 self.db.execute(f"ALTER TABLE advisories ADD COLUMN {_column} INTEGER")
         self.db.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('highest_day', '0')")
         self.db.execute("INSERT OR IGNORE INTO import_floor(key, value) VALUES ('day', '0')")
+        # Cache for base running packages per deployment, used by _running_packages
+        # to avoid re-parsing JSON on every call during planner iterations.
+        self._base_running_packages: dict[str, dict[tuple[str, str], str]] = {}
         # Floor for as_of after a stage-2 import: as_of must be >= this value.
         # Persisted in import_floor (kept out of the exported state so that
         # export/import stays byte-identical) so it survives container restarts (F6).
@@ -2005,11 +2008,15 @@ class ExposureService:
         Only upgrades for deployment_id are applied; upgrades for other
         deployments must not affect this deployment's package set.
         """
-        base = json.loads(deployments[deployment_id]["packages"])
-        running: dict[tuple[str, str], str] = {}
-        for item in base:
-            ecosystem = item.get("ecosystem", "plain")
-            running[(ecosystem, item["package"])] = item["version"]
+        base_running = self._base_running_packages.get(deployment_id)
+        if base_running is None:
+            base = json.loads(deployments[deployment_id]["packages"])
+            base_running = {}
+            for item in base:
+                ecosystem = item.get("ecosystem", "plain")
+                base_running[(ecosystem, item["package"])] = item["version"]
+            self._base_running_packages[deployment_id] = base_running
+        running = dict(base_running)
         for up in upgrades:
             if up["deployment_id"] == deployment_id:
                 running[(up["ecosystem"], up["package"])] = up["version"]
