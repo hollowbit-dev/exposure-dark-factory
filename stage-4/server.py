@@ -2444,9 +2444,15 @@ class ExposureService:
                                     break
                             if mend is None:
                                 break
-                            fix = mend
-                            g = mg
-                            c = mc2
+                            if mend is not None:
+                                fix = mend
+                                g = mg
+                                c = mc2
+                            else:
+                                fix_pair = (fix["ecosystem"], fix["package"])
+                                g = (fix["ecosystem"], fix["package"],
+                                     version_identity(fix["ecosystem"], fix["version"]))
+                                c = upgrade_cost(fix["ecosystem"], g, groups | trial_groups)
                             fix_pair = (fix["ecosystem"], fix["package"])
                             # Re-plan: remove the existing holder upgrade if
                             # already in trial (e.g. lib003→1.0.6 from the
@@ -2457,9 +2463,6 @@ class ExposureService:
                             trial = [u for u in trial
                                      if (u["ecosystem"], u["package"])
                                      != fix_pair]
-                            upgrades[:] = [u for u in upgrades
-                                           if (u["deployment_id"], u["ecosystem"], u["package"])
-                                           != fix_pair]
                             used.discard((deployment_id, fix_pair[0], fix_pair[1]))
                             trial_groups.add(g)
                             cost += c
@@ -2467,6 +2470,16 @@ class ExposureService:
                             check_trial.append(fix)
                             in_set_pairs.add((fix["ecosystem"], fix["package"]))
                             continue
+                        g = (fix["ecosystem"], fix["package"],
+                             version_identity(fix["ecosystem"], fix["version"]))
+                        c = upgrade_cost(fix["ecosystem"], g, groups | trial_groups)
+                        if cost + c > remaining:
+                            break
+                        trial_groups.add(g)
+                        cost += c
+                        trial.append(fix)
+                        check_trial.append(fix)
+                        in_set_pairs.add((fix["ecosystem"], fix["package"]))
                         g = (fix["ecosystem"], fix["package"],
                              version_identity(fix["ecosystem"], fix["version"]))
                         c = upgrade_cost(fix["ecosystem"], g, groups | trial_groups)
