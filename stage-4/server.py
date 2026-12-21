@@ -2190,6 +2190,9 @@ class ExposureService:
             pair = (deployment_id, ecosystem, package)
             if pair in used:
                 return False
+            if day == 16:
+                import sys as _sys
+                print(f"DBG_ADD_UPGRADE: day={day} dep={deployment_id} pkg={package} eco={ecosystem} ver={release['version']}", file=_sys.stderr, flush=True)
             # Also guard against duplicates already in upgrades (can happen if
             # repair_rule3's used.discard() removed the pair from used).
             if any(u["deployment_id"] == deployment_id and u["ecosystem"] == ecosystem
@@ -2426,6 +2429,7 @@ class ExposureService:
                 ]
                 best_trial: list[dict[str, str]] | None = None
                 best_cost: int | None = None
+                best_intrinsic: int | None = None
                 for release in candidate_releases:
                     trial = [{"deployment_id": deployment_id, "ecosystem": ecosystem,
                               "package": package, "version": release["version"]}]
@@ -2434,6 +2438,7 @@ class ExposureService:
                     in_set_pairs = {pair} | planned_pairs
                     trial_groups = set(planned_groups)
                     g0 = (ecosystem, package, release["identity"])
+                    intrinsic_cost = upgrade_cost(ecosystem, g0, trial_groups)
                     cost = upgrade_cost(ecosystem, g0, groups | trial_groups)
                     trial_groups.add(g0)
                     solved = False
@@ -2489,7 +2494,7 @@ class ExposureService:
                                         if g in trial_groups:
                                             continue
                                         c2 = upgrade_cost(eco, g,
-                                                          groups | trial_groups)
+                                                          trial_groups)
                                         if cost + c2 > remaining:
                                             continue
                                         # holder's new release's req on req_pkg
@@ -2527,7 +2532,7 @@ class ExposureService:
                                 fix_pair = (fix["ecosystem"], fix["package"])
                                 g = (fix["ecosystem"], fix["package"],
                                      version_identity(fix["ecosystem"], fix["version"]))
-                                c = upgrade_cost(fix["ecosystem"], g, groups | trial_groups)
+                                c = upgrade_cost(fix["ecosystem"], g, trial_groups)
                             fix_pair = (fix["ecosystem"], fix["package"])
                             # Re-plan: remove the existing holder upgrade if
                             # already in trial (e.g. lib003→1.0.6 from the
@@ -2547,7 +2552,7 @@ class ExposureService:
                             continue
                         g = (fix["ecosystem"], fix["package"],
                              version_identity(fix["ecosystem"], fix["version"]))
-                        c = upgrade_cost(fix["ecosystem"], g, groups | trial_groups)
+                        c = upgrade_cost(fix["ecosystem"], g, trial_groups)
                         if cost + c > remaining:
                             break
                         trial_groups.add(g)
@@ -2557,7 +2562,7 @@ class ExposureService:
                         in_set_pairs.add((fix["ecosystem"], fix["package"]))
                         g = (fix["ecosystem"], fix["package"],
                              version_identity(fix["ecosystem"], fix["version"]))
-                        c = upgrade_cost(fix["ecosystem"], g, groups | trial_groups)
+                        c = upgrade_cost(fix["ecosystem"], g, trial_groups)
                         if cost + c > remaining:
                             break
                         # Re-plan: if this package is already planned (e.g. lib003→1.0.6
@@ -2580,7 +2585,8 @@ class ExposureService:
                         check_trial.append(fix)
                         in_set_pairs.add((fix["ecosystem"], fix["package"]))
                     if solved and cost <= remaining:
-                        if best_cost is None or cost < best_cost:
+                        if best_intrinsic is None or intrinsic_cost < best_intrinsic:
+                            best_intrinsic = intrinsic_cost
                             best_cost = cost
                             best_trial = trial
                 if best_trial is None:
@@ -2589,6 +2595,9 @@ class ExposureService:
                                for u in upgrades}
                 for up in best_trial:
                     pair = (up["deployment_id"], up["ecosystem"], up["package"])
+                    if day == 16:
+                        import sys as _sys
+                        print(f"DBG_TDS_ADD_UP: day={day} dep={up['deployment_id']} pkg={up['package']} eco={up['ecosystem']} ver={up['version']}", file=_sys.stderr, flush=True)
                     if pair in added_pairs:
                         # Already in upgrades; ensure it stays in used in case
                         # repair_rule3 discarded it via used.discard().
@@ -2609,8 +2618,8 @@ class ExposureService:
             return False
 
         while True:
-            added1 = try_single_upgrade_walk()
             added2 = try_deployment_set()
+            added1 = try_single_upgrade_walk()
             if not added1 and not added2:
                 break
 
