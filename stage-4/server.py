@@ -2435,15 +2435,16 @@ class ExposureService:
                             fix = mend
                             g = mg
                             c = mc2
-                            if (eco, pkg) in planned_pairs:
+                            fix_pair = (fix["ecosystem"], fix["package"])
+                            if fix_pair in planned_pairs:
                                 # re-plan: remove the existing holder upgrade
                                 check_trial = [u for u in check_trial
                                                if (u["ecosystem"], u["package"])
-                                               != (eco, pkg)]
+                                               != fix_pair]
                                 trial = [u for u in trial
                                          if (u["ecosystem"], u["package"])
-                                         != (eco, pkg)]
-                                used.discard((deployment_id, eco, pkg))
+                                         != fix_pair]
+                                used.discard((deployment_id, fix_pair[0], fix_pair[1]))
                             trial_groups.add(g)
                             cost += c
                             trial.append(fix)
