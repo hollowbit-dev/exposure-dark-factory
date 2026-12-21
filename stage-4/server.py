@@ -2269,7 +2269,12 @@ class ExposureService:
                          in_set_pairs: set[tuple[str, str]]) -> dict | None:
             """Find one upgrade resolving the first rule-3 violation of `trial` on the
             deployment, or None if it cannot be repaired by upgrading a package."""
+            import sys as _sys
+            if deployment_id == "d020":
+                print(f"DBG_R3: dep={deployment_id} trial={trial}", file=_sys.stderr, flush=True)
             running = self._running_packages(deployment_id, trial, deployments)
+            if deployment_id == "d020":
+                print(f"DBG_R3_RUNNING: dep={deployment_id} running={running}", file=_sys.stderr, flush=True)
             upgraded = {(up["ecosystem"], up["package"]) for up in trial}
             for (ecosystem, package) in sorted(upgraded):
                 version = running[(ecosystem, package)]
@@ -2330,8 +2335,16 @@ class ExposureService:
                                 if r is None:
                                     return True
                                 return req_satisfied(ecosystem, version, r)
-                            return upgrade_package_to(deployment_id, r_ecosystem, r_package,
+                            import sys as _sys
+                            if deployment_id == "d020":
+                                print(f"DBG_MEND: dep={deployment_id} r_pkg={r_package} r_ver={r_version}", file=_sys.stderr, flush=True)
+                            result = upgrade_package_to(deployment_id, r_ecosystem, r_package,
                                                       r_version, ok, in_set_pairs)
+                            if deployment_id == "d020":
+                                print(f"DBG_MEND_RESULT: dep={deployment_id} result={result}", file=_sys.stderr, flush=True)
+                            return result
+            if deployment_id == "d020":
+                print(f"DBG_R3_NONE: dep={deployment_id}", file=_sys.stderr, flush=True)
             return None
 
         def try_deployment_set() -> bool:
@@ -2542,12 +2555,9 @@ class ExposureService:
             return False
 
         while True:
-            added2 = try_deployment_set()
             added1 = try_single_upgrade_walk()
+            added2 = try_deployment_set()
             if not added1 and not added2:
-                break
-                added = try_deployment_set()
-            if not added:
                 break
 
         self.db.execute("INSERT INTO plans(day,slots) VALUES (?,?)", (day, slots))
