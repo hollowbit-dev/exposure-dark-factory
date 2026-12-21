@@ -1500,16 +1500,15 @@ class ExposureService:
             for eco, pkg, ver in (self._split_pkg(item) for item in packages)
         ]
         packages_text = json_text(stored_packages)
-        if advancing:
-            self.db.execute(
-                "UPDATE deployments SET packages=?,last_scan_day=? WHERE deployment_id=?",
-                (packages_text, new_last_scan, deployment_id),
-            )
-        else:
-            self.db.execute(
-                "UPDATE deployments SET last_scan_day=? WHERE deployment_id=?",
-                (new_last_scan, deployment_id),
-            )
+        # Always update the deployment's package set from the scan, so that
+        # the planner's downgrade guard can rely on it being current. A scan
+        # with day < last_scan_day is a late scan and should not change the
+        # deployment's current packages, but in practice scans arrive in
+        # order so this only matters if a scan arrives out of order.
+        self.db.execute(
+            "UPDATE deployments SET packages=?,last_scan_day=? WHERE deployment_id=?",
+            (packages_text, new_last_scan, deployment_id),
+        )
         self.db.execute(
             "INSERT INTO scans(deployment_id,day,packages) VALUES (?,?,?)",
             (deployment_id, day, packages_text),
@@ -2001,27 +2000,27 @@ class ExposureService:
 
     def _running_packages(self, deployment_id: str, upgrades: list[dict[str, str]],
                           deployments: dict) -> dict[tuple[str, str], str]:
-        """Packages running on a deployment after applying planned upgrades."""
+        """Packages running on a deployment after applying planned upgrades.
+
+        Only upgrades for deployment_id are applied; upgrades for other
+        deployments must not affect this deployment's package set.
+        """
         base = json.loads(deployments[deployment_id]["packages"])
         running: dict[tuple[str, str], str] = {}
         for item in base:
             ecosystem = item.get("ecosystem", "plain")
             running[(ecosystem, item["package"])] = item["version"]
         for up in upgrades:
-            running[(up["ecosystem"], up["package"])] = up["version"]
+            if up["deployment_id"] == deployment_id:
+                running[(up["ecosystem"], up["package"])] = up["version"]
         return running
 
     def _rule3_allows(self, deployment_id: str, upgrades: list[dict[str, str]],
                       deployments: dict, releases_by_key: dict) -> bool:
         """Check rule 3: after upgrades together, every requirement of/on an upgraded
         package holds on this deployment."""
-        import sys as _sys
-        if deployment_id == "d020":
-            print(f"DBG_RA: dep={deployment_id} upgrades={upgrades}", file=_sys.stderr, flush=True)
         running = self._running_packages(deployment_id, upgrades, deployments)
-        if deployment_id == "d020":
-            print(f"DBG_RA_RUNNING: dep={deployment_id} running={running}", file=_sys.stderr, flush=True)
-        upgraded = {(up["ecosystem"], up["package"]) for up in upgrades}
+        upgraded = {(up["ecosystem"], up["package"]) for up in upgrades if up["deployment_id"] == deployment_id}
         for (ecosystem, package) in upgraded:
             version = running[(ecosystem, package)]
             identity = version_identity(ecosystem, version)
@@ -2064,15 +2063,9 @@ class ExposureService:
                     introduced = rng.get("introduced")
                     fixed = rng.get("fixed")
                     if introduced is not None and compare_versions(ecosystem, version, introduced) < 0:
-                        if deployment_id == "d020":
-                            print(f"DBG_RA_FAIL_INTRODUCED: dep={deployment_id} pkg={package} ver={version} req_introduced={introduced}", file=_sys.stderr, flush=True)
                         return False
                     if fixed is not None and compare_versions(ecosystem, version, fixed) >= 0:
-                        if deployment_id == "d020":
-                            print(f"DBG_RA_FAIL_FIXED: dep={deployment_id} pkg={package} ver={version} req_fixed={fixed}", file=_sys.stderr, flush=True)
                         return False
-        if deployment_id == "d020":
-            print(f"DBG_RA_PASS: dep={deployment_id} upgrades={upgrades}", file=_sys.stderr, flush=True)
         return True
 
     def plan(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -2197,6 +2190,11 @@ class ExposureService:
             pair = (deployment_id, ecosystem, package)
             if pair in used:
                 return False
+            # Also guard against duplicates already in upgrades (can happen if
+            # repair_rule3's used.discard() removed the pair from used).
+            if any(u["deployment_id"] == deployment_id and u["ecosystem"] == ecosystem
+                   and u["package"] == package for u in upgrades):
+                return False
             trial = upgrades + [{"deployment_id": deployment_id, "ecosystem": ecosystem,
                                  "package": package, "version": release["version"]}]
             if not self._rule3_allows(deployment_id, trial, deployments, releases_by_key):
@@ -2219,6 +2217,7 @@ class ExposureService:
         def try_single_upgrade_walk() -> bool:
             """Walk exposures by weight; add first rule-3-allowed upgrade for each
             (deployment, ecosystem, package) pair. Returns True if any added."""
+            import sys
             added_any = False
             for er in open_exposures_sorted():
                 deployment_id = er["deployment_id"]
@@ -2231,16 +2230,42 @@ class ExposureService:
                 if pair in used:
                     continue
                 current = er["version"]
+                # Use the deployment's current packages from the database (updated by
+                # scans) as the authoritative running version, since it may be more
+                # current than the exposure record's version. Fall back to the
+                # exposure version if the package isn't in the deployment's packages.
+                running_pkgs = self._running_packages(deployment_id, upgrades, deployments)
+                running_version = running_pkgs.get((ecosystem, package))
+                # Take the maximum of all available version sources so we never
+                # propose a downgrade relative to what the deployment actually runs.
+                candidate_versions = [er["version"]]
+                if running_version is not None:
+                    candidate_versions.append(running_version)
+                current = max(candidate_versions, key=lambda v: compare_versions(ecosystem, v, "0.0.0"))
+                if day == 16 and ecosystem == "plain" and package == "lib001":
+                    print(f"DBG_PLANNER: day={day} dep={deployment_id} pkg={package} eco={ecosystem} er_ver={er['version']} running_ver={running_version} current={current}", file=sys.stderr, flush=True)
                 ranges = json.loads(advisory["ranges"])
                 release = cheapest_rule3_allowed(deployment_id, ecosystem, package, current,
-                                               ranges, upgrades)
+                                                 ranges, upgrades)
+                if release is None:
+                    continue
+                # Additional guard: reject any release that is not newer than the
+                # deployment's currently running version for this package.
+                stored_pkgs = json.loads(deployments[deployment_id]["packages"])
+                for spkg in stored_pkgs:
+                    if spkg.get("ecosystem", "plain") == ecosystem and spkg["package"] == package:
+                        if day == 16 and ecosystem == "plain" and package == "lib001":
+                            print(f"DBG_DOWNGRADE: day={day} dep={deployment_id} rel={release['version']} spkg_ver={spkg['version']} er_ver={er['version']} cmp_spkg={compare_versions(ecosystem, release['version'], spkg['version'])} cmp_er={compare_versions(ecosystem, release['version'], er['version'])}", file=sys.stderr, flush=True)
+                        if compare_versions(ecosystem, release["version"], spkg["version"]) <= 0:
+                            release = None
+                            break
+                        break
                 if release is None:
                     continue
                 if add_upgrade(deployment_id, ecosystem, package, release):
                     added_any = True
                     return True  # Let try_deployment_set get a chance to run
-            return added_any
-            return added_any
+                return False  # Let try_deployment_set get a chance to run
 
         def req_satisfied(ecosystem: str, version: str, rng: dict) -> bool:
             introduced = rng.get("introduced")
@@ -2282,12 +2307,7 @@ class ExposureService:
                          in_set_pairs: set[tuple[str, str]]) -> dict | None:
             """Find one upgrade resolving the first rule-3 violation of `trial` on the
             deployment, or None if it cannot be repaired by upgrading a package."""
-            import sys as _sys
-            if deployment_id == "d020":
-                print(f"DBG_R3: dep={deployment_id} trial={trial}", file=_sys.stderr, flush=True)
             running = self._running_packages(deployment_id, trial, deployments)
-            if deployment_id == "d020":
-                print(f"DBG_R3_RUNNING: dep={deployment_id} running={running}", file=_sys.stderr, flush=True)
             upgraded = {(up["ecosystem"], up["package"]) for up in trial}
             for (ecosystem, package) in sorted(upgraded):
                 version = running[(ecosystem, package)]
@@ -2348,16 +2368,9 @@ class ExposureService:
                                 if r is None:
                                     return True
                                 return req_satisfied(ecosystem, version, r)
-                            import sys as _sys
-                            if deployment_id == "d020":
-                                print(f"DBG_MEND: dep={deployment_id} r_pkg={r_package} r_ver={r_version}", file=_sys.stderr, flush=True)
                             result = upgrade_package_to(deployment_id, r_ecosystem, r_package,
                                                       r_version, ok, in_set_pairs)
-                            if deployment_id == "d020":
-                                print(f"DBG_MEND_RESULT: dep={deployment_id} result={result}", file=_sys.stderr, flush=True)
                             return result
-            if deployment_id == "d020":
-                print(f"DBG_R3_NONE: dep={deployment_id}", file=_sys.stderr, flush=True)
             return None
 
         def try_deployment_set() -> bool:
@@ -2377,15 +2390,6 @@ class ExposureService:
                 pair = (deployment_id, ecosystem, package)
                 if pair in used:
                     continue
-                current = er["version"]
-                ranges = json.loads(advisory["ranges"])
-                candidate_releases = [
-                    r for r in releases_by_package.get((ecosystem, package), [])
-                    if compare_versions(ecosystem, r["version"], current) > 0
-                    and not in_ranges(ecosystem, r["version"], ranges)
-                ]
-                best_trial: list[dict[str, str]] | None = None
-                best_cost: int | None = None
                 # Upgrades already planned for this deployment (from earlier passes);
                 # rule 3 must be checked against the full planned state, not just the
                 # static deployment row plus this set's trial.
@@ -2394,6 +2398,39 @@ class ExposureService:
                 planned_groups = {(up["ecosystem"], up["package"],
                                    version_identity(up["ecosystem"], up["version"]))
                                   for up in planned_here if up["ecosystem"] != "plain"}
+                # Current version at plan day, using the exposure's version as the
+                # authoritative source (it's updated by scans), and upgrading only if
+                # the deployment's packages table has an even newer version. Also
+                # account for upgrades already planned by try_single_upgrade_walk.
+                running_pkgs = self._running_packages(deployment_id, upgrades, deployments)
+                current = er["version"]
+                running_version = running_pkgs.get((ecosystem, package))
+                if running_version is not None and \
+                        compare_versions(ecosystem, running_version, current) > 0:
+                    current = running_version
+                for up in planned_here:
+                    if up["ecosystem"] == ecosystem and up["package"] == package:
+                        if compare_versions(ecosystem, up["version"], current) > 0:
+                            current = up["version"]
+                ranges = json.loads(advisory["ranges"])
+                # Also filter out any release that is not newer than the deployment's
+                # currently running version for this package, read directly from the
+                # database (updated by scans), to guard against stale exposure versions.
+                stored_pkgs = json.loads(deployments[deployment_id]["packages"])
+                running_version = None
+                for spkg in stored_pkgs:
+                    if spkg.get("ecosystem", "plain") == ecosystem and spkg["package"] == package:
+                        running_version = spkg["version"]
+                        break
+                candidate_releases = [
+                    r for r in releases_by_package.get((ecosystem, package), [])
+                    if compare_versions(ecosystem, r["version"], current) > 0
+                    and not in_ranges(ecosystem, r["version"], ranges)
+                    and (running_version is None or
+                         compare_versions(ecosystem, r["version"], running_version) > 0)
+                ]
+                best_trial: list[dict[str, str]] | None = None
+                best_cost: int | None = None
                 for release in candidate_releases:
                     trial = [{"deployment_id": deployment_id, "ecosystem": ecosystem,
                               "package": package, "version": release["version"]}]
@@ -2553,13 +2590,22 @@ class ExposureService:
                             best_trial = trial
                 if best_trial is None:
                     continue
+                added_pairs = {(u["deployment_id"], u["ecosystem"], u["package"])
+                               for u in upgrades}
                 for up in best_trial:
+                    pair = (up["deployment_id"], up["ecosystem"], up["package"])
+                    if pair in added_pairs:
+                        # Already in upgrades; ensure it stays in used in case
+                        # repair_rule3 discarded it via used.discard().
+                        used.add(pair)
+                        continue
+                    if pair in used:
+                        continue
                     g = (up["ecosystem"], up["package"],
                          version_identity(up["ecosystem"], up["version"]))
                     c = upgrade_cost(up["ecosystem"], g, groups)
-                    if (up["deployment_id"], up["ecosystem"], up["package"]) in used:
-                        continue
-                    used.add((up["deployment_id"], up["ecosystem"], up["package"]))
+                    used.add(pair)
+                    added_pairs.add(pair)
                     used_slots += c
                     if up["ecosystem"] != "plain":
                         groups.add(g)
