@@ -2190,9 +2190,6 @@ class ExposureService:
             pair = (deployment_id, ecosystem, package)
             if pair in used:
                 return False
-            if day == 16:
-                import sys as _sys
-                print(f"DBG_ADD_UPGRADE: day={day} dep={deployment_id} pkg={package} eco={ecosystem} ver={release['version']}", file=_sys.stderr, flush=True)
             # Also guard against duplicates already in upgrades (can happen if
             # repair_rule3's used.discard() removed the pair from used).
             if any(u["deployment_id"] == deployment_id and u["ecosystem"] == ecosystem
@@ -2595,9 +2592,6 @@ class ExposureService:
                                for u in upgrades}
                 for up in best_trial:
                     pair = (up["deployment_id"], up["ecosystem"], up["package"])
-                    if day == 16:
-                        import sys as _sys
-                        print(f"DBG_TDS_ADD_UP: day={day} dep={up['deployment_id']} pkg={up['package']} eco={up['ecosystem']} ver={up['version']}", file=_sys.stderr, flush=True)
                     if pair in added_pairs:
                         # Already in upgrades; ensure it stays in used in case
                         # repair_rule3 discarded it via used.discard().
