@@ -2442,6 +2442,7 @@ class ExposureService:
                                 trial = [u for u in trial
                                          if (u["ecosystem"], u["package"])
                                          != (eco, pkg)]
+                                used.discard((deployment_id, eco, pkg))
                             trial_groups.add(g)
                             cost += c
                             trial.append(fix)
