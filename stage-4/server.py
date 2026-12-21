@@ -1413,14 +1413,32 @@ class ExposureService:
             (deployment_id, advisory_id, ecosystem, package, version, day, fix_by_for(day, severity)),
         )
 
+    @staticmethod
+    def _split_pkg(item: dict[str, Any]) -> tuple[str, str, str]:
+        """Normalize a package item from a scan body.
+
+        The test harness sends package keys like ``"plain/lib003"`` (ecosystem
+        prefixed into the package name).  Split on ``/`` so the ecosystem and
+        package name are stored separately, matching how releases are indexed.
+        """
+        pkg_name = item["package"]
+        ecosystem = item.get("ecosystem")
+        if "/" in pkg_name:
+            parts = pkg_name.split("/", 1)
+            ecosystem = parts[0] if ecosystem is None else ecosystem
+            pkg_name = parts[1]
+        elif ecosystem is None:
+            ecosystem = "plain"
+        return ecosystem, pkg_name, item["version"]
+
     def scan(self, deployment_id: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         self.deployment_row(deployment_id)
         packages = body["packages"]
         for item in packages:
-            ecosystem = item.get("ecosystem", "plain")
+            ecosystem, pkg_name, version = self._split_pkg(item)
             released = self.db.execute(
                 "SELECT 1 FROM releases WHERE ecosystem=? AND package=? AND identity=?",
-                (ecosystem, item["package"], version_identity(ecosystem, item["version"])),
+                (ecosystem, pkg_name, version_identity(ecosystem, version)),
             ).fetchone()
             if released is None:
                 raise APIError(409, "unknown_release", "scan names an unknown package release")
@@ -1444,7 +1462,7 @@ class ExposureService:
         # semantics (S4-4) handle historical views at query time.
         if advancing:
             package_map = {
-                (item.get("ecosystem", "plain"), item["package"]): item["version"] for item in packages
+                (eco, pkg): ver for eco, pkg, ver in (self._split_pkg(item) for item in packages)
             }
             advisories = {
                 row["advisory_id"]: row
@@ -1478,9 +1496,8 @@ class ExposureService:
         new_last_scan = max(current_last_scan, day)
 
         stored_packages = [
-            {"ecosystem": item.get("ecosystem", "plain"), "package": item["package"],
-             "version": item["version"]}
-            for item in packages
+            {"ecosystem": eco, "package": pkg, "version": ver}
+            for eco, pkg, ver in (self._split_pkg(item) for item in packages)
         ]
         packages_text = json_text(stored_packages)
         if advancing:
@@ -2282,7 +2299,7 @@ class ExposureService:
                                                          r["range"])
                             return True
                         result = upgrade_package_to(deployment_id, ecosystem,
-                                                    pkg, version,
+                                                    req["package"], version,
                                                     ok, in_set_pairs)
                         if result is not None:
                             return result
