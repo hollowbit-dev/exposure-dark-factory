@@ -2272,8 +2272,11 @@ class ExposureService:
                     if not req_satisfied(ecosystem, req_version, rng):
                         def ok(v: str, rel: sqlite3.Row, _rng=rng) -> bool:
                             return req_satisfied(ecosystem, v, _rng)
-                        return upgrade_package_to(deployment_id, ecosystem, req["package"],
-                                                  req_version, ok, in_set_pairs)
+                        result = upgrade_package_to(deployment_id, ecosystem,
+                                                    req["package"], req_version,
+                                                    ok, in_set_pairs)
+                        if result is not None:
+                            return result
                 # Requirement ON this upgraded package that does not hold: upgrade the
                 # requirer to a release whose requirement on the upgraded package is
                 # satisfied by its new version (or that no longer requires it).
