@@ -2217,7 +2217,6 @@ class ExposureService:
         def try_single_upgrade_walk() -> bool:
             """Walk exposures by weight; add first rule-3-allowed upgrade for each
             (deployment, ecosystem, package) pair. Returns True if any added."""
-            import sys
             added_any = False
             for er in open_exposures_sorted():
                 deployment_id = er["deployment_id"]
@@ -2242,8 +2241,6 @@ class ExposureService:
                 if running_version is not None:
                     candidate_versions.append(running_version)
                 current = max(candidate_versions, key=lambda v: compare_versions(ecosystem, v, "0.0.0"))
-                if day == 16 and ecosystem == "plain" and package == "lib001":
-                    print(f"DBG_PLANNER: day={day} dep={deployment_id} pkg={package} eco={ecosystem} er_ver={er['version']} running_ver={running_version} current={current}", file=sys.stderr, flush=True)
                 ranges = json.loads(advisory["ranges"])
                 release = cheapest_rule3_allowed(deployment_id, ecosystem, package, current,
                                                  ranges, upgrades)
@@ -2254,8 +2251,6 @@ class ExposureService:
                 stored_pkgs = json.loads(deployments[deployment_id]["packages"])
                 for spkg in stored_pkgs:
                     if spkg.get("ecosystem", "plain") == ecosystem and spkg["package"] == package:
-                        if day == 16 and ecosystem == "plain" and package == "lib001":
-                            print(f"DBG_DOWNGRADE: day={day} dep={deployment_id} rel={release['version']} spkg_ver={spkg['version']} er_ver={er['version']} cmp_spkg={compare_versions(ecosystem, release['version'], spkg['version'])} cmp_er={compare_versions(ecosystem, release['version'], er['version'])}", file=sys.stderr, flush=True)
                         if compare_versions(ecosystem, release["version"], spkg["version"]) <= 0:
                             release = None
                             break
